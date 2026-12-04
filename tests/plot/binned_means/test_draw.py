@@ -11,8 +11,9 @@ import pandas as pd
 import polars as pl
 import pytest
 
-from quantbullet.plot.binned_means import (DEFAULT_BINNED_MEANS_STYLE, BinnedMeans, BinSpec, SeriesStyle,
-                                           draw_binned_means, plot_binned_means, summarize_binned_means)
+from quantbullet.plot.binned_means import (DEFAULT_BINNED_MEANS_STYLE, BinnedMeans, BinnedMeansPlot, BinSpec,
+                                           SeriesStyle, draw_binned_means, plot_binned_means,
+                                           summarize_binned_means)
 from quantbullet.plot.theme import MINIMAL_THEME
 from tests.plot.helpers import LEVELS, facet_frame, visible_tick_labels
 
@@ -309,6 +310,75 @@ def test_metric_style_on_unconnected_categorical_points():
     line = plot_binned_means(frame, x="x", y=["a", "b"], bins={}, style=style).axes[0, 0].lines[0]
     assert line.get_linestyle() == "None"
     assert (line.get_color(), line.get_marker(), line.get_markersize()) == ("#111111", "D", 9.0)
+
+
+def _paged_frame():
+    """Four columns whose means and counts differ, so a per-page refit would show."""
+    rows = []
+    for col, mean, count in (("a", 0.1, 1), ("b", 0.4, 3), ("c", 4.0, 2), ("d", 9.0, 8)):
+        rows.extend({"x": x, "col": col, "y": mean} for x in (0, 1) for _ in range(count))
+    return pd.DataFrame(rows)
+
+
+def test_rows_per_figure_defaults_to_one_figure():
+    data = summarize_binned_means(_paged_frame(), x="x", y="y", col="col")
+    single = draw_binned_means(data, wrap=2)
+    assert isinstance(single, BinnedMeansPlot)
+    assert single.axes.shape == (2, 2)
+
+
+def test_rows_per_figure_splits_a_grid_and_keeps_shared_limits():
+    frame = _paged_frame()
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    whole = draw_binned_means(data, wrap=2, y_scale="shared", bar_scale="shared", x_titles="outer")
+    pages = draw_binned_means(data, wrap=2, rows_per_figure=1, y_scale="shared", bar_scale="shared",
+                              x_titles="outer")
+    assert isinstance(pages, list) and len(pages) == 2
+    assert [page.axes.shape for page in pages] == [(1, 2), (1, 2)]
+    titles = [[ax.get_title() for ax in page.axes.flat] for page in pages]
+    assert titles == [["col: a", "col: b"], ["col: c", "col: d"]]
+    # Each page can be read alone: its own legend, and x titles on that page's bottom row.
+    assert all(page.fig.legends for page in pages)
+    assert all(ax.get_xlabel() for page in pages for ax in page.axes.flat)
+    for page in pages:
+        assert page.axes[0, 0].get_xlim() == pytest.approx(whole.axes[0, 0].get_xlim())
+        assert page.axes[0, 0].get_ylim() == pytest.approx(whole.axes[0, 0].get_ylim())
+        assert page.axes[0, 1].get_ylim() == pytest.approx(whole.axes[0, 0].get_ylim())
+        assert page.bar_axes[0, 0].get_ylim() == pytest.approx(whole.bar_axes[0, 0].get_ylim())
+        assert page.bar_axes[0, 1].get_ylim() == pytest.approx(whole.bar_axes[0, 0].get_ylim())
+    free = draw_binned_means(data, wrap=2, rows_per_figure=1, y_scale="free", bar_scale="free")
+    assert free[0].axes[0, 0].get_ylim() != pytest.approx(free[1].axes[0, 0].get_ylim())
+    fixed = plot_binned_means(frame, x="x", y="y", col="col", wrap=2, rows_per_figure=1,
+                              y_scale=(0, 20), bar_scale=100)
+    assert isinstance(fixed, list) and len(fixed) == 2
+    assert fixed[0].axes[0, 0].get_ylim() == pytest.approx((0, 20))
+    assert fixed[1].axes[0, 1].get_ylim() == pytest.approx((0, 20))
+    assert fixed[0].bar_axes[0, 0].get_ylim()[1] == pytest.approx(100)
+    assert fixed[1].bar_axes[0, 1].get_ylim()[1] == pytest.approx(100)
+
+
+def test_rows_per_figure_pads_a_short_last_page():
+    frame = pd.DataFrame({"x": [0, 1] * 5, "col": [c for c in "abcde" for _ in (0, 1)], "y": 0.2})
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    pages = draw_binned_means(data, wrap=3, pad_to_wrap=True, rows_per_figure=1)
+    assert len(pages) == 2
+    assert pages[0].axes.shape == (1, 3)
+    assert pages[1].axes.shape == (1, 3)
+    assert [ax.get_visible() for ax in pages[0].axes.flat] == [True, True, True]
+    assert [ax.get_visible() for ax in pages[1].axes.flat] == [True, True, False]
+    assert [ax.get_title() for ax in pages[0].axes.flat] == ["col: a", "col: b", "col: c"]
+    assert pages[1].axes[0, 0].get_title() == "col: d"
+    assert pages[1].axes[0, 1].get_title() == "col: e"
+
+
+def test_rows_per_figure_rejects_an_existing_axes_and_bad_values():
+    data = summarize_binned_means(_paged_frame(), x="x", y="y", col="col")
+    _, ax = plt.subplots()
+    with pytest.raises(ValueError, match="rows_per_figure"):
+        draw_binned_means(data, ax=ax, rows_per_figure=1)
+    for bad in (True, 0, -1, 1.5):
+        with pytest.raises(ValueError, match="rows_per_figure"):
+            draw_binned_means(data, wrap=2, rows_per_figure=bad)
 
 
 def test_metric_styles_values_must_be_series_styles():
