@@ -115,6 +115,7 @@ def draw_binned_means(
     bar_value: Literal["count", "weight"] = "count",
     wrap: int | None = None,
     pad_to_wrap: bool = False,
+    rows_per_figure: int | None = None,
     panel_size: tuple[float, float] = (5.2, 3.5),
     ax: plt.Axes | None = None,
     # Axes
@@ -135,7 +136,7 @@ def draw_binned_means(
     # Look
     theme: PlotTheme = MINIMAL_THEME,
     style: BinnedMeansStyle = DEFAULT_BINNED_MEANS_STYLE,
-) -> BinnedMeansPlot:
+) -> BinnedMeansPlot | list[BinnedMeansPlot]:
     """Draw a ``BinnedMeans`` summary; no raw-data aggregation happens here.
 
     ``labels`` maps source column names to display labels; ``y_label`` and
@@ -143,7 +144,15 @@ def draw_binned_means(
     e.g. '.0%' for proportions. ``panel_size`` is in inches per subplot. With
     ``wrap``, the grid narrows to the number of panels when there are fewer,
     unless ``pad_to_wrap`` keeps all ``wrap`` columns (hiding empty slots),
-    e.g. so pages share column widths. Numeric/binned x uses numeric positions,
+    e.g. so pages share column widths. ``rows_per_figure`` splits that grid
+    into one figure per page, each with at most that many rows and the same
+    column count. ``None`` returns one ``BinnedMeansPlot``. A positive integer
+    returns a list of them, including when the grid fits on one page. Shared
+    and fixed scales are taken from the whole summary, so a page does not
+    refit to the panels that landed on it; ``'free'`` still fits each panel.
+    Each figure gets the legend, and the outer tick labels and titles, that a
+    standalone draw of that page would. ``rows_per_figure`` cannot be combined
+    with ``ax``. Numeric/binned x uses numeric positions,
     categories are equally spaced. All panels share the x scale and show
     their x tick labels.
 
@@ -195,6 +204,11 @@ def draw_binned_means(
         raise ValueError("stacked counts require group")
     if wrap is not None and (isinstance(wrap, bool) or not isinstance(wrap, int) or wrap < 1 or "col" not in data.dimensions or "row" in data.dimensions):
         raise ValueError("wrap must be a positive integer and requires col without row")
+    if rows_per_figure is not None and (isinstance(rows_per_figure, bool) or not isinstance(rows_per_figure, int)
+                                        or rows_per_figure < 1):
+        raise ValueError("rows_per_figure must be a positive integer")
+    if rows_per_figure is not None and ax is not None:
+        raise ValueError("rows_per_figure cannot be used with an existing Axes")
     if len(panel_size) != 2 or not all(np.isfinite(v) and v > 0 for v in panel_size):
         raise ValueError("panel_size must contain two positive finite values")
     y_scale_mode = y_scale if isinstance(y_scale, str) else "fixed"
@@ -231,11 +245,73 @@ def draw_binned_means(
     cols = data.levels.get("col", (None,)) or (None,)
     panels = list(product(rows, cols))
     ncols = (wrap if pad_to_wrap else min(wrap, len(cols))) if wrap else len(cols)
-    nrows = int(np.ceil(len(panels) / ncols)) if wrap else len(rows)
+    if ax is not None and (len(panels) != 1 or wrap is not None):
+        raise ValueError("An existing Axes accepts only a single panel")
+
+    def draw_figure(figure_panels, figure_y_scale, figure_bar_scale) -> BinnedMeansPlot:
+        return _draw_binned_means_figure(
+            data, figure_panels, ncols, ax=ax, bar_mode=bar_mode, bar_value=bar_value, bar_column=bar_column,
+            bar_label=bar_label,
+            y_scale=figure_y_scale, bar_scale=figure_bar_scale, y_ticks=y_ticks, bar_ticks=bar_ticks,
+            y_titles=y_titles, bar_titles=bar_titles, x_titles=x_titles, labels=labels, y_label=y_label,
+            title=title, y_format=y_format, legend=legend, theme=theme, style=style, dim=dim,
+            categorical_x=categorical_x, points_only=points_only, panel_size=panel_size,
+        )
+
+    if rows_per_figure is None:
+        return draw_figure(panels, y_scale, bar_scale)
+
+    page_y_scale, page_bar_scale = y_scale, bar_scale
+    if y_scale == "shared" or bar_scale == "shared":
+        # One figure decides a shared range. Later pages reuse it instead of refitting.
+        probe = draw_figure(panels, y_scale, bar_scale)
+        if y_scale == "shared":
+            page_y_scale = probe.axes.flat[0].get_ylim()
+        if bar_scale == "shared":
+            tops = [twin.get_ylim()[1] for twin in probe.bar_axes.flat if twin is not None]
+            if tops:
+                page_bar_scale = max(tops)
+        plt.close(probe.fig)
+    page_size = rows_per_figure * ncols
+    return [draw_figure(panels[start:start + page_size], page_y_scale, page_bar_scale)
+            for start in range(0, len(panels), page_size)]
+
+
+def _draw_binned_means_figure(
+    data: BinnedMeans,
+    figure_panels: list[tuple],
+    ncols: int,
+    *,
+    ax: plt.Axes | None,
+    bar_mode: str,
+    bar_value: str,
+    bar_column: str,
+    bar_label: str,
+    y_scale,
+    bar_scale,
+    y_ticks: str,
+    bar_ticks: str,
+    y_titles: str,
+    bar_titles: str,
+    x_titles: str,
+    labels: dict,
+    y_label: str,
+    title: str | None,
+    y_format: str | None,
+    legend: str | None,
+    theme: PlotTheme,
+    style: BinnedMeansStyle,
+    dim: dict,
+    categorical_x: bool,
+    points_only: bool,
+    panel_size: tuple[float, float],
+) -> BinnedMeansPlot:
+    """Draw ``figure_panels`` into one figure of ``ncols`` columns."""
+    y_scale_mode = y_scale if isinstance(y_scale, str) else "fixed"
+    bar_scale_mode = bar_scale if isinstance(bar_scale, str) else "fixed"
+    nrows = int(np.ceil(len(figure_panels) / ncols))
     external_ax = ax is not None
     if external_ax:
-        if len(panels) != 1 or wrap is not None:
-            raise ValueError("An existing Axes accepts only a single panel")
         fig, axes = ax.figure, np.array([[ax]], dtype=object)
     else:
         fig, axes = plt.subplots(nrows, ncols, squeeze=False, sharex=True, sharey=y_scale_mode != "free",
@@ -266,22 +342,22 @@ def draw_binned_means(
     def metric_color(index: int) -> str:
         return _override(series_style(index).color, palette[index % len(palette)])
 
-    for index, (rv, cv) in enumerate(panels):
-        ax = axes.flat[index]
+    for index, (rv, cv) in enumerate(figure_panels):
+        panel_ax = axes.flat[index]
         panel = data.summary
         for role, value in (("row", rv), ("col", cv)):
             if role in dim:
                 panel = panel.loc[panel[role] == value]
-        PlotFormatter.apply_theme(ax, theme)
-        ax.set_axisbelow(theme.grid_below)
+        PlotFormatter.apply_theme(panel_ax, theme)
+        panel_ax.set_axisbelow(theme.grid_below)
         twin = None
         if bar_mode != "none":
-            twin = ax.twinx()
+            twin = panel_ax.twinx()
             bar_axes.flat[index] = twin
             # Draw the primary axes last, with its background transparent.
-            ax.set_zorder(twin.get_zorder() + 1)
-            ax.patch.set_visible(False)
-            twin.set_facecolor(ax.get_facecolor())
+            panel_ax.set_zorder(twin.get_zorder() + 1)
+            panel_ax.patch.set_visible(False)
+            twin.set_facecolor(panel_ax.get_facecolor())
             twin.grid(False)
             twin.set_ylabel(bar_label, fontsize=theme.label_fontsize, color=theme.muted_text_color)
             twin.tick_params(axis="y", labelsize=theme.tick_labelsize, colors=theme.muted_text_color)
@@ -313,11 +389,11 @@ def draw_binned_means(
             subset = subset.set_index("x").reindex(xlevels)
             for mi, metric in enumerate(data.metrics):
                 color = palette[gi % len(palette)] if "group" in dim else metric_color(mi)
-                ax.plot(xpos, subset[f"{metric}__mean"].to_numpy(dtype=float), color=color,
-                        **metric_appearance(mi, style.line_width))
+                panel_ax.plot(xpos, subset[f"{metric}__mean"].to_numpy(dtype=float), color=color,
+                              **metric_appearance(mi, style.line_width))
         if panel.empty or not panel["count"].sum():
-            ax.text(0.5, 0.5, "No observations", transform=ax.transAxes, ha="center",
-                    color=theme.muted_text_color)
+            panel_ax.text(0.5, 0.5, "No observations", transform=panel_ax.transAxes, ha="center",
+                          color=theme.muted_text_color)
 
         caption = []
         for role, value in (("row", rv), ("col", cv)):
@@ -325,34 +401,35 @@ def draw_binned_means(
                 # bin_info keeps every level, so a selected subset labels its first level correctly.
                 all_levels = data.bin_info[dim[role]].get("levels", data.levels[role])
                 caption.append(f"{labels.get(dim[role], dim[role])}: {_level_label(value, bool(all_levels) and value == all_levels[0])}")
-        ax.set_title(" | ".join(caption), fontsize=theme.title_fontsize, fontweight=theme.title_fontweight,
-                     pad=theme.title_pad, loc=theme.title_loc, color=theme.title_color)
-        ax.set_xlabel(labels.get(dim["x"], dim["x"]), fontsize=theme.label_fontsize,
-                      fontweight=theme.label_fontweight, color=theme.label_color)
-        ax.set_ylabel(y_label, fontsize=theme.label_fontsize, fontweight=theme.label_fontweight, color=theme.label_color)
+        panel_ax.set_title(" | ".join(caption), fontsize=theme.title_fontsize, fontweight=theme.title_fontweight,
+                           pad=theme.title_pad, loc=theme.title_loc, color=theme.title_color)
+        panel_ax.set_xlabel(labels.get(dim["x"], dim["x"]), fontsize=theme.label_fontsize,
+                            fontweight=theme.label_fontweight, color=theme.label_color)
+        panel_ax.set_ylabel(y_label, fontsize=theme.label_fontsize, fontweight=theme.label_fontweight,
+                            color=theme.label_color)
         if y_format is not None:
-            ax.yaxis.set_major_formatter(lambda value, _: format(value, y_format))
+            panel_ax.yaxis.set_major_formatter(lambda value, _: format(value, y_format))
         if xlevels and categorical_x:
-            ax.set_xticks(xpos, [str(v) for v in xlevels],
-                          rotation=style.categorical_tick_rotation, ha="right")
+            panel_ax.set_xticks(xpos, [str(v) for v in xlevels],
+                                rotation=style.categorical_tick_rotation, ha="right")
         if data.bin_info[dim["x"]].get("datetime", False):
             locator = AutoDateLocator()
-            ax.xaxis.set_major_locator(locator)
-            ax.xaxis.set_major_formatter(ConciseDateFormatter(locator))
+            panel_ax.xaxis.set_major_locator(locator)
+            panel_ax.xaxis.set_major_formatter(ConciseDateFormatter(locator))
         # Shared axes hide inner tick labels by default; undo that so the scale
         # arguments only set ranges and ``y_ticks`` alone decides what is shown.
         # This also keeps x ticks readable above a hidden last-row slot.
-        ax.tick_params(axis="x", labelbottom=True)
-        ax.tick_params(axis="y", labelleft=True)
+        panel_ax.tick_params(axis="x", labelbottom=True)
+        panel_ax.tick_params(axis="y", labelleft=True)
         if len(xpos):
-            ax.set_xlim(np.min(xpos - widths / 2) - widths.min() * 0.12,
-                        np.max(xpos + widths / 2) + widths.min() * 0.12)
+            panel_ax.set_xlim(np.min(xpos - widths / 2) - widths.min() * 0.12,
+                              np.max(xpos + widths / 2) + widths.min() * 0.12)
             if not categorical_x and not data.bin_info[dim["x"]].get("datetime", False) \
-                    and max(abs(v) for v in ax.get_xlim()) >= 1e4:
-                ax.xaxis.set_major_formatter(FuncFormatter(compact_number))
+                    and max(abs(v) for v in panel_ax.get_xlim()) >= 1e4:
+                panel_ax.xaxis.set_major_formatter(FuncFormatter(compact_number))
 
     # These loops must not rebind ``ax``: an external Axes receives the title below.
-    for unused in list(axes.flat)[len(panels):]:
+    for unused in list(axes.flat)[len(figure_panels):]:
         unused.set_visible(False)
     twins = [twin for twin in bar_axes.flat if twin is not None]
     if bar_scale_mode == "fixed":
@@ -363,7 +440,7 @@ def draw_binned_means(
         for twin in twins:
             twin.set_ylim(0, maximum)
     if y_scale_mode == "fixed":
-        for primary in list(axes.flat)[:len(panels)]:
+        for primary in list(axes.flat)[:len(figure_panels)]:
             primary.set_ylim(*y_scale)
     label_outer_panels(axes, bar_axes, y_titles=y_titles == "outer", bar_titles=bar_titles == "outer",
                        x_titles=x_titles == "outer", y_ticks=y_ticks == "outer",
