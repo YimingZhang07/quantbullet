@@ -381,6 +381,57 @@ def test_rows_per_figure_rejects_an_existing_axes_and_bad_values():
             draw_binned_means(data, wrap=2, rows_per_figure=bad)
 
 
+def _short_and_long_frame():
+    """One column covers months 0-3; the other covers 0-11. Levels are shared."""
+    rows = [{"x": month, "col": "early", "y": 0.1} for month in range(4)]
+    rows += [{"x": month, "col": "late", "y": 0.2} for month in range(12)]
+    return pd.DataFrame(rows)
+
+
+def test_default_grid_shares_x_and_free_fits_each_panel():
+    frame = _short_and_long_frame()
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    shared = draw_binned_means(data, wrap=2)
+    early, late = shared.axes[0]
+    shared_limits = early.get_xlim()
+    assert early.get_xlim() == pytest.approx(late.get_xlim())
+    early.set_xlim(-3, 30)
+    assert late.get_xlim() == pytest.approx((-3, 30))
+    assert all(visible_tick_labels(shared.fig, ax.xaxis) for ax in shared.axes[0])
+
+    free = draw_binned_means(data, wrap=2, x_scale="free", x_titles="outer")
+    early_free, late_free = free.axes[0]
+    assert early_free.get_xlim()[1] < late_free.get_xlim()[1]
+    assert late_free.get_xlim() == pytest.approx(shared_limits)
+    # The short series still breaks where it has no values, and its ticks are its own.
+    assert np.isnan(early_free.lines[0].get_ydata()).any()
+    fitted = early_free.get_xlim()
+    late_free.set_xlim(-3, 30)
+    assert early_free.get_xlim() == pytest.approx(fitted)
+    assert all(ax.get_xlabel() for ax in free.axes[0])
+    assert visible_tick_labels(free.fig, early_free.xaxis)
+    assert visible_tick_labels(free.fig, late_free.xaxis) != visible_tick_labels(free.fig, early_free.xaxis)
+
+    for bad in ("fixed", (0, 12), True):
+        with pytest.raises(ValueError, match="x_scale"):
+            draw_binned_means(data, wrap=2, x_scale=bad)
+
+
+def test_paginated_shared_x_is_the_same_on_every_page():
+    rows = []
+    for col, months in (("a", range(2)), ("b", range(4)), ("c", range(3)), ("d", range(8))):
+        rows.extend({"x": month, "col": col, "y": 0.2} for month in months)
+    frame = pd.DataFrame(rows)
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    whole = draw_binned_means(data, wrap=2, x_scale="shared")
+    pages = plot_binned_means(frame, x="x", y="y", col="col", wrap=2, rows_per_figure=1, x_scale="shared")
+    assert len(pages) == 2
+    limits = whole.axes[0, 0].get_xlim()
+    for page in pages:
+        assert page.axes[0, 0].get_xlim() == pytest.approx(limits)
+        assert page.axes[0, 1].get_xlim() == pytest.approx(limits)
+
+
 def test_metric_styles_values_must_be_series_styles():
     with pytest.raises(TypeError, match=r"metric_styles\['a'\] must be a SeriesStyle"):
         _with_metric_styles(a="#111111")

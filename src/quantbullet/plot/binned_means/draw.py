@@ -120,6 +120,7 @@ def draw_binned_means(
     ax: plt.Axes | None = None,
     # Axes
     y_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
+    x_scale: Literal["shared", "free"] = "shared",
     bar_scale: Literal["shared", "free"] | float = "free",
     y_ticks: Literal["all", "outer"] = "all",
     bar_ticks: Literal["all", "outer"] = "all",
@@ -147,14 +148,14 @@ def draw_binned_means(
     e.g. so pages share column widths. ``rows_per_figure`` splits that grid
     into one figure per page, each with at most that many rows and the same
     column count. ``None`` returns one ``BinnedMeansPlot``. A positive integer
-    returns a list of them, including when the grid fits on one page. Shared
-    and fixed scales are taken from the whole summary, so a page does not
-    refit to the panels that landed on it; ``'free'`` still fits each panel.
-    Each figure gets the legend, and the outer tick labels and titles, that a
-    standalone draw of that page would. ``rows_per_figure`` cannot be combined
-    with ``ax``. Numeric/binned x uses numeric positions,
-    categories are equally spaced. All panels share the x scale and show
-    their x tick labels.
+    returns a list of them, including when the grid fits on one page. A shared
+    x scale and shared or fixed y scales are taken from the whole summary, so
+    a page does not refit to the panels that landed on it; ``'free'`` still
+    fits each panel. Each figure gets the legend, and the outer tick labels
+    and titles, that a standalone draw of that page would.
+    ``rows_per_figure`` cannot be combined with ``ax``. Numeric/binned x uses
+    numeric positions, categories are equally spaced. Every panel shows its x
+    tick labels; ``x_scale`` chooses the range.
 
     Bars show row counts (``bar_value='count'``) or weight sums
     (``'weight'``, which needs a weighted summary), never duplicated across
@@ -168,6 +169,13 @@ def draw_binned_means(
     - ``y_scale``: ``'shared'`` one range for every panel, ``'free'`` each
       panel fits its own, or ``(low, high)`` fixed, e.g. to keep figures drawn
       from subsets of one aggregation on one scale.
+    - ``x_scale``: ``'shared'`` (the default) one range from the whole summary,
+      reused on every page. ``'free'`` fits each panel to the x values it has
+      (bins with a positive count) and does not link the panels. A short
+      series fills its own axes; a long series fills its own. Missing values
+      still break lines. On one panel the two choices meet. Tick labels stay
+      on every panel, and ``x_titles='outer'`` still keeps the x title on the
+      bottom row.
     - ``bar_scale``: ``'free'``, ``'shared'``, or a fixed top value.
     - ``y_ticks`` / ``bar_ticks``: ``'all'`` shows tick labels on every
       panel; ``'outer'`` keeps them on the first (y) or last (bar) panel of
@@ -216,6 +224,8 @@ def draw_binned_means(
     if y_scale_mode not in {"shared", "free"} and not (
             y_scale_mode == "fixed" and np.shape(y_scale) == (2,) and np.isfinite(y_scale).all() and y_scale[0] < y_scale[1]):
         raise ValueError("y_scale must be 'shared', 'free', or (low, high) with finite low < high")
+    if x_scale not in {"shared", "free"}:
+        raise ValueError("x_scale must be 'shared' or 'free'")
     if bar_scale_mode not in {"shared", "free"} and not (
             bar_scale_mode == "fixed" and not isinstance(bar_scale, bool) and np.ndim(bar_scale) == 0
             and np.isfinite(bar_scale) and bar_scale > 0):
@@ -252,7 +262,8 @@ def draw_binned_means(
         return _draw_binned_means_figure(
             data, figure_panels, ncols, ax=ax, bar_mode=bar_mode, bar_value=bar_value, bar_column=bar_column,
             bar_label=bar_label,
-            y_scale=figure_y_scale, bar_scale=figure_bar_scale, y_ticks=y_ticks, bar_ticks=bar_ticks,
+            y_scale=figure_y_scale, x_scale=x_scale, bar_scale=figure_bar_scale, y_ticks=y_ticks,
+            bar_ticks=bar_ticks,
             y_titles=y_titles, bar_titles=bar_titles, x_titles=x_titles, labels=labels, y_label=y_label,
             title=title, y_format=y_format, legend=legend, theme=theme, style=style, dim=dim,
             categorical_x=categorical_x, points_only=points_only, panel_size=panel_size,
@@ -288,6 +299,7 @@ def _draw_binned_means_figure(
     bar_column: str,
     bar_label: str,
     y_scale,
+    x_scale: str,
     bar_scale,
     y_ticks: str,
     bar_ticks: str,
@@ -314,7 +326,8 @@ def _draw_binned_means_figure(
     if external_ax:
         fig, axes = ax.figure, np.array([[ax]], dtype=object)
     else:
-        fig, axes = plt.subplots(nrows, ncols, squeeze=False, sharex=True, sharey=y_scale_mode != "free",
+        fig, axes = plt.subplots(nrows, ncols, squeeze=False, sharex=x_scale == "shared",
+                                 sharey=y_scale_mode != "free",
                                  figsize=(panel_size[0] * ncols, panel_size[1] * nrows), layout="constrained")
     bar_axes = np.full(axes.shape, None, dtype=object)
     palette = theme.palette
@@ -422,8 +435,19 @@ def _draw_binned_means_figure(
         panel_ax.tick_params(axis="x", labelbottom=True)
         panel_ax.tick_params(axis="y", labelleft=True)
         if len(xpos):
-            panel_ax.set_xlim(np.min(xpos - widths / 2) - widths.min() * 0.12,
-                              np.max(xpos + widths / 2) + widths.min() * 0.12)
+            fit_pos, fit_widths = xpos, widths
+            if x_scale == "free":
+                # Empty bins stay in the summary so a shared scale lines panels up.
+                # A free panel fits the x values that panel actually has.
+                occupied = panel.loc[panel["count"] > 0, "x"]
+                codes = occupied.cat.codes.to_numpy()
+                codes = codes[codes >= 0]
+                if codes.size:
+                    mask = np.zeros(len(xpos), dtype=bool)
+                    mask[codes] = True
+                    fit_pos, fit_widths = xpos[mask], widths[mask]
+            panel_ax.set_xlim(np.min(fit_pos - fit_widths / 2) - fit_widths.min() * 0.12,
+                              np.max(fit_pos + fit_widths / 2) + fit_widths.min() * 0.12)
             if not categorical_x and not data.bin_info[dim["x"]].get("datetime", False) \
                     and max(abs(v) for v in panel_ax.get_xlim()) >= 1e4:
                 panel_ax.xaxis.set_major_formatter(FuncFormatter(compact_number))
