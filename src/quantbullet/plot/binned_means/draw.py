@@ -107,6 +107,34 @@ def _level_label(value, first=False):
     return str(value)
 
 
+# Gap beyond the outer half-bar, as a fraction of the narrowest drawn bar.
+_X_EDGE_PAD = 0.12
+
+
+def padded_x_limits(positions: np.ndarray, widths: np.ndarray, *,
+                    bar_width_ratio: float = DEFAULT_BINNED_MEANS_STYLE.bar_width_ratio) -> tuple[float, float]:
+    """Axis limits that frame bars centered at ``positions``.
+
+    ``widths`` are bin widths before ``bar_width_ratio`` (the fraction of each
+    bin the bar occupies). The window reaches half a drawn bar past the
+    outermost bars, then another 12% of the narrowest drawn bar.
+    ``draw_binned_means`` uses this for ``x_scale='shared'`` and ``'free'``.
+    A fixed ``x_scale=(low, high)`` is the exact axis range, so pass this
+    result to put other panels on one summary's fitted window.
+    """
+    positions = np.asarray(positions, dtype=float)
+    widths = np.asarray(widths, dtype=float)
+    if positions.shape != widths.shape or positions.ndim != 1 or positions.size == 0:
+        raise ValueError("positions and widths must be non-empty 1-D arrays of the same length")
+    if not np.isfinite(positions).all() or not np.isfinite(widths).all() or np.any(widths <= 0):
+        raise ValueError("positions must be finite and widths must be positive")
+    if isinstance(bar_width_ratio, bool) or not np.isfinite(bar_width_ratio) or bar_width_ratio <= 0:
+        raise ValueError("bar_width_ratio must be a positive finite value")
+    drawn = widths * bar_width_ratio
+    margin = float(np.min(drawn)) * _X_EDGE_PAD
+    return (float(np.min(positions - drawn / 2) - margin), float(np.max(positions + drawn / 2) + margin))
+
+
 def draw_binned_means(
     data: BinnedMeans,
     *,
@@ -119,6 +147,7 @@ def draw_binned_means(
     ax: plt.Axes | None = None,
     # Axes
     y_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
+    x_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
     bar_scale: Literal["shared", "free"] | float = "free",
     y_ticks: Literal["all", "outer"] = "all",
     bar_ticks: Literal["all", "outer"] = "all",
@@ -144,8 +173,8 @@ def draw_binned_means(
     ``wrap``, the grid narrows to the number of panels when there are fewer,
     unless ``pad_to_wrap`` keeps all ``wrap`` columns (hiding empty slots),
     e.g. so pages share column widths. Numeric/binned x uses numeric positions,
-    categories are equally spaced. All panels share the x scale and show
-    their x tick labels.
+    categories are equally spaced. Every panel shows its x tick labels;
+    ``x_scale`` chooses the range.
 
     Bars show row counts (``bar_value='count'``) or weight sums
     (``'weight'``, which needs a weighted summary), never duplicated across
@@ -159,6 +188,13 @@ def draw_binned_means(
     - ``y_scale``: ``'shared'`` one range for every panel, ``'free'`` each
       panel fits its own, or ``(low, high)`` fixed, e.g. to keep figures drawn
       from subsets of one aggregation on one scale.
+    - ``x_scale``: the same three choices. ``'shared'`` fits every x level of
+      the summary on one linked range. ``'free'`` fits the bins with a positive
+      count on that panel, and each panel keeps its own range; a panel with no
+      such bins keeps every x level. ``(low, high)`` is the exact axis range,
+      in plotted units (matplotlib date numbers for dates). ``'shared'`` and
+      ``'free'`` build their range with ``padded_x_limits``; pass that result
+      as the fixed range to reuse one summary's window on panels drawn separately.
     - ``bar_scale``: ``'free'``, ``'shared'``, or a fixed top value.
     - ``y_ticks`` / ``bar_ticks``: ``'all'`` shows tick labels on every
       panel; ``'outer'`` keeps them on the first (y) or last (bar) panel of
@@ -179,9 +215,11 @@ def draw_binned_means(
     a metric's ``color`` is ignored, since color identifies the groups. On
     unconnected categorical points its ``linestyle`` is ignored.
 
-    ``ax`` renders one panel on an existing Axes. ``legend`` defaults to a
-    figure legend, or an Axes legend when ``ax`` is given; ``"none"`` lets a
-    caller sharing one figure across several calls draw a single legend.
+    ``ax`` renders one panel on an existing Axes. ``x_scale=(low, high)`` sets
+    that panel's range; ``'shared'`` fits every x level and ``'free'`` fits the
+    bins with a positive count. ``legend`` defaults to a figure legend, or an
+    Axes legend when ``ax`` is given; ``"none"`` lets a caller sharing one
+    figure across several calls draw a single legend.
     """
     if bar_mode not in {"total", "stacked", "none"}:
         raise ValueError("bar_mode must be total, stacked, or none")
@@ -198,10 +236,14 @@ def draw_binned_means(
     if len(panel_size) != 2 or not all(np.isfinite(v) and v > 0 for v in panel_size):
         raise ValueError("panel_size must contain two positive finite values")
     y_scale_mode = y_scale if isinstance(y_scale, str) else "fixed"
+    x_scale_mode = x_scale if isinstance(x_scale, str) else "fixed"
     bar_scale_mode = bar_scale if isinstance(bar_scale, str) else "fixed"
     if y_scale_mode not in {"shared", "free"} and not (
             y_scale_mode == "fixed" and np.shape(y_scale) == (2,) and np.isfinite(y_scale).all() and y_scale[0] < y_scale[1]):
         raise ValueError("y_scale must be 'shared', 'free', or (low, high) with finite low < high")
+    if x_scale_mode not in {"shared", "free"} and not (
+            x_scale_mode == "fixed" and np.shape(x_scale) == (2,) and np.isfinite(x_scale).all() and x_scale[0] < x_scale[1]):
+        raise ValueError("x_scale must be 'shared', 'free', or (low, high) with finite low < high")
     if bar_scale_mode not in {"shared", "free"} and not (
             bar_scale_mode == "fixed" and not isinstance(bar_scale, bool) and np.ndim(bar_scale) == 0
             and np.isfinite(bar_scale) and bar_scale > 0):
@@ -238,7 +280,8 @@ def draw_binned_means(
             raise ValueError("An existing Axes accepts only a single panel")
         fig, axes = ax.figure, np.array([[ax]], dtype=object)
     else:
-        fig, axes = plt.subplots(nrows, ncols, squeeze=False, sharex=True, sharey=y_scale_mode != "free",
+        fig, axes = plt.subplots(nrows, ncols, squeeze=False, sharex=x_scale_mode != "free",
+                                 sharey=y_scale_mode != "free",
                                  figsize=(panel_size[0] * ncols, panel_size[1] * nrows), layout="constrained")
     bar_axes = np.full(axes.shape, None, dtype=object)
     palette = theme.palette
@@ -344,11 +387,26 @@ def draw_binned_means(
         # This also keeps x ticks readable above a hidden last-row slot.
         ax.tick_params(axis="x", labelbottom=True)
         ax.tick_params(axis="y", labelleft=True)
-        if len(xpos):
-            ax.set_xlim(np.min(xpos - widths / 2) - widths.min() * 0.12,
-                        np.max(xpos + widths / 2) + widths.min() * 0.12)
+        if x_scale_mode == "fixed":
+            limits = (float(x_scale[0]), float(x_scale[1]))
+        elif len(xpos):
+            fit_pos, fit_widths = data.x_positions, data.x_widths
+            if x_scale_mode == "free":
+                # Empty bins stay in the summary so shared panels line up; a free panel fits what it has.
+                occupied = panel.loc[panel["count"] > 0, "x"]
+                codes = occupied.cat.codes.to_numpy()
+                codes = codes[codes >= 0]
+                if codes.size:
+                    mask = np.zeros(len(xpos), dtype=bool)
+                    mask[codes] = True
+                    fit_pos, fit_widths = fit_pos[mask], fit_widths[mask]
+            limits = padded_x_limits(fit_pos, fit_widths, bar_width_ratio=style.bar_width_ratio)
+        else:
+            limits = None
+        if limits is not None:
+            ax.set_xlim(*limits)
             if not categorical_x and not data.bin_info[dim["x"]].get("datetime", False) \
-                    and max(abs(v) for v in ax.get_xlim()) >= 1e4:
+                    and max(abs(v) for v in limits) >= 1e4:
                 ax.xaxis.set_major_formatter(FuncFormatter(compact_number))
 
     # These loops must not rebind ``ax``: an external Axes receives the title below.

@@ -7,6 +7,8 @@ The three verbs share one summary object, ``BinnedMeans``:
 - ``plot_binned_means`` does both in one call.
 
 ``BinSpec`` (``binning``) says how each dimension is cut into bins.
+``padded_x_limits`` is the x window ``'shared'`` and ``'free'`` fit; pass it
+as a fixed ``x_scale`` to reuse that window.
 """
 from __future__ import annotations
 
@@ -15,13 +17,13 @@ from typing import Callable, Literal, Mapping, Sequence
 from ..theme import MINIMAL_THEME, PlotTheme
 from .binning import BinSpec
 from .draw import (DEFAULT_BINNED_MEANS_STYLE, PRINT_BINNED_MEANS_STYLE, BinnedMeansPlot, BinnedMeansStyle,
-                   SeriesStyle, draw_binned_means)
+                   SeriesStyle, draw_binned_means, padded_x_limits)
 from .summary import BinnedMeans, summarize_binned_means
 
 __all__ = [
     "BinSpec", "BinnedMeans", "BinnedMeansPlot", "BinnedMeansStyle", "SeriesStyle",
     "DEFAULT_BINNED_MEANS_STYLE", "PRINT_BINNED_MEANS_STYLE",
-    "draw_binned_means", "plot_binned_means", "summarize_binned_means",
+    "draw_binned_means", "padded_x_limits", "plot_binned_means", "summarize_binned_means",
 ]
 
 
@@ -46,6 +48,7 @@ def plot_binned_means(
     panel_size: tuple[float, float] = (5.2, 3.5),
     # Axes
     y_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
+    x_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
     bar_scale: Literal["shared", "free"] | float = "free",
     y_ticks: Literal["all", "outer"] = "all",
     bar_ticks: Literal["all", "outer"] = "all",
@@ -67,8 +70,8 @@ def plot_binned_means(
     ``y_transform`` applies to bin-level means after weighting (e.g. SMM ->
     CPR); ``min_count`` hides curve values for bins with fewer rows while
     keeping their bars. ``bar_value='weight'`` sizes bars by the summed
-    ``weight`` instead of rows. ``y_scale`` / ``bar_scale`` set each y
-    axis's range, ``y_ticks`` / ``bar_ticks`` its tick labels and
+    ``weight`` instead of rows. ``y_scale`` / ``x_scale`` / ``bar_scale`` set
+    each axis's range, ``y_ticks`` / ``bar_ticks`` the y tick labels and
     ``y_titles`` / ``bar_titles`` / ``x_titles`` the axis titles.
     ``style.metric_styles`` sets a metric's color and line by name.
 
@@ -87,7 +90,7 @@ def plot_binned_means(
     if min_count:
         data = data.mask_sparse(min_count)
     return draw_binned_means(data, bar_mode=bar_mode, bar_value=bar_value, wrap=wrap, panel_size=panel_size,
-                             y_scale=y_scale, bar_scale=bar_scale, y_ticks=y_ticks,
+                             y_scale=y_scale, x_scale=x_scale, bar_scale=bar_scale, y_ticks=y_ticks,
                              bar_ticks=bar_ticks, y_titles=y_titles, bar_titles=bar_titles,
                              x_titles=x_titles, labels=labels, y_label=y_label, bar_label=bar_label, title=title,
                              y_format=y_format, theme=theme, style=style)

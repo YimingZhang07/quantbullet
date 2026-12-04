@@ -88,18 +88,19 @@ result.summary  # exact statistics used in the figure
 - `wrap` applies only to `col` without `row`. With fewer panels than `wrap`, the
   grid narrows to fit; `pad_to_wrap=True` keeps all `wrap` columns.
 - `panel_size=(5.2, 3.5)` is the size in inches **per subplot**.
-- All panels share the x scale and show their x tick labels.
+- Every panel shows its x tick labels. `x_scale` chooses the range.
 
-## Y scales, tick labels and axis titles
+## Scales, tick labels and axis titles
 
 Each figure has two y axes: the left axis for means (`y_*`) and the right axis
 for bars (`bar_*`). Each has one argument for its range, one for its tick
-labels and one for its title; `x_titles` places the x title. `y_label` and
-`labels` set the title text:
+labels and one for its title; `x_scale` sets the x range and `x_titles` places
+the x title. `y_label` and `labels` set the title text:
 
 | Argument | Values (default first) | Controls |
 | --- | --- | --- |
 | `y_scale` | `"shared"`, `"free"`, `(low, high)` | Left-axis range: one for all panels, one per panel, or fixed |
+| `x_scale` | `"shared"`, `"free"`, `(low, high)` | x range, same three choices |
 | `bar_scale` | `"free"`, `"shared"`, top value | Bar-axis range, same meaning |
 | `y_ticks` | `"all"`, `"outer"` | Left tick labels on every panel, or only the first panel of each row |
 | `bar_ticks` | `"all"`, `"outer"` | Bar tick labels on every panel, or only the last panel of each row |
@@ -118,15 +119,23 @@ setting, and titles never depend on the scale:
 | Left axis shared, tick labels on every panel | `y_scale="shared"` |
 | Left axis shared, tick labels on the outer panels | `y_scale="shared", y_ticks="outer"` |
 | Left axis per panel | `y_scale="free"` |
+| x range shared by every panel | `x_scale="shared"` |
+| x range fit to each panel | `x_scale="free"` |
 | Bar axis shared, tick labels on every panel | `bar_scale="shared"` |
 | Bar axis shared, tick labels on the outer panels | `bar_scale="shared", bar_ticks="outer"` |
 | Bar axis per panel | `bar_scale="free"` |
 | Remove repeated titles (any scale) | `y_titles="outer"`, `bar_titles="outer"`, `x_titles="outer"`, each on its own |
 
-Fixed values (`y_scale=(0, 0.3)`, `bar_scale=50_000`) keep separate figures,
-such as pages drawn from one aggregation, on the same scale.
-`MortgageDiagnostics` takes the same arguments. Its `facet_panels` reads
-`"shared"` as one scale across every page. It defaults every axis title to
+Fixed values (`y_scale=(0, 0.3)`, `x_scale=(0, 36)`, `bar_scale=50_000`) keep
+separate figures, or panels drawn one at a time onto existing axes, on the
+same scale. `"shared"` and `"free"` x ranges are the window from
+`padded_x_limits`: half a drawn bar past the outermost bars, then 12% of the
+narrowest bar. A fixed `x_scale` is that pair exactly, with no further
+padding, so pass `padded_x_limits(data.x_positions, data.x_widths)` (and the
+style's `bar_width_ratio`, when it is not the default) to reuse one summary's
+window. x tick labels stay on every panel in all three modes.
+`MortgageDiagnostics` takes the same arguments. Its `facet_panels` reads a
+shared y or bar scale as one range across every page. It defaults every axis title to
 `"outer"`, and tick labels to `"outer"` wherever the scale is not free.
 
 Without `group`, colors identify metrics and numeric/binned curves are solid.
@@ -322,8 +331,10 @@ diagnostics.plot("incentive", facet_col="purpose", min_count=200)
 diagnostics.plot("orig_balance", bins=50_000, x_label="Original balance")
 ```
 
-`draw_binned_means(..., ax=existing_axes, legend="none")` 可把单个 panel 画进调用方
-自己的网格，由调用方只保留一个 legend。
+`draw_binned_means(..., ax=existing_axes, legend="none", x_scale=(low, high))` 可把单个
+panel 画进调用方自己的网格。`x_scale` 与 `y_scale` 一样是 `"shared"`、`"free"` 或固定
+`(low, high)`。固定值就是 axis range。要沿用某个 summary 的 fitted window，传入
+`padded_x_limits` 的结果，padding 仍由 plotter 计算。Legend 仍由调用方只保留一个。
 
 ## Reproducible examples
 

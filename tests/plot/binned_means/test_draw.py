@@ -12,7 +12,8 @@ import polars as pl
 import pytest
 
 from quantbullet.plot.binned_means import (DEFAULT_BINNED_MEANS_STYLE, BinnedMeans, BinSpec, SeriesStyle,
-                                           draw_binned_means, plot_binned_means, summarize_binned_means)
+                                           draw_binned_means, padded_x_limits, plot_binned_means,
+                                           summarize_binned_means)
 from quantbullet.plot.theme import MINIMAL_THEME
 from tests.plot.helpers import LEVELS, facet_frame, visible_tick_labels
 
@@ -187,6 +188,67 @@ def test_outer_tick_labels_need_a_common_scale_and_valid_values():
     for bad in ("same", True, 0, -1., float("nan")):
         with pytest.raises(ValueError, match="bar_scale"):
             draw_binned_means(data, wrap=3, bar_scale=bad)
+
+
+def test_padded_x_limits_frame_the_drawn_bars():
+    positions = np.array([0.0, 2.0, 5.0])
+    widths = np.array([1.0, 1.0, 2.0])
+    ratio = 0.5
+    drawn = widths * ratio
+    margin = drawn.min() * 0.12
+    expected = (np.min(positions - drawn / 2) - margin, np.max(positions + drawn / 2) + margin)
+    assert padded_x_limits(positions, widths, bar_width_ratio=ratio) == pytest.approx(expected)
+    for bad in (dict(positions=positions[:1], widths=widths), dict(positions=[], widths=[]),
+                dict(positions=positions, widths=np.array([1.0, 0.0, 2.0])),
+                dict(positions=positions, widths=widths, bar_width_ratio=0)):
+        with pytest.raises(ValueError):
+            padded_x_limits(**bad)
+
+
+def test_x_scale_is_shared_free_or_a_fixed_range():
+    frame = pd.DataFrame({"x": [0, 1, 2, 0, 1, 2, 3, 4],
+                          "col": ["early", "early", "early", "late", "late", "late", "late", "late"],
+                          "y": np.linspace(.1, .8, 8)})
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    full = padded_x_limits(data.x_positions, data.x_widths)
+    shared = draw_binned_means(data)
+    early, late = shared.axes[0]
+    assert early.get_xlim() == pytest.approx(full)
+    assert late.get_xlim() == pytest.approx(full)
+    early.set_xlim(-3, 30)
+    assert late.get_xlim() == pytest.approx((-3, 30))  # one linked range
+    assert all(visible_tick_labels(shared.fig, ax.xaxis) for ax in shared.axes[0])
+
+    free = draw_binned_means(data, x_scale="free")
+    early_free, late_free = free.axes[0]
+    occupied = data.summary["x"][data.summary["count"].gt(0) & data.summary["col"].eq("early")]
+    early_window = padded_x_limits(data.x_positions[occupied.cat.codes], data.x_widths[occupied.cat.codes])
+    assert early_free.get_xlim() == pytest.approx(early_window)
+    assert early_free.get_xlim()[1] < late_free.get_xlim()[1]
+    assert late_free.get_xlim() == pytest.approx(full)
+    fitted = early_free.get_xlim()
+    late_free.set_xlim(-3, 30)
+    assert early_free.get_xlim() == pytest.approx(fitted)  # free panels are not linked
+
+    fixed = plot_binned_means(frame, x="x", y="y", col="col", x_scale=(-1.0, 12.0), bar_mode="none")
+    assert [ax.get_xlim() for ax in fixed.axes[0]] == pytest.approx([(-1.0, 12.0)] * 2)
+    assert all(visible_tick_labels(fixed.fig, ax.xaxis) for ax in fixed.axes[0])
+
+    short = summarize_binned_means(frame.loc[frame["col"] == "early"], x="x", y="y")
+    _, forced = plt.subplots()
+    draw_binned_means(short, ax=forced, x_scale=full, legend="none")
+    assert forced.get_xlim() == pytest.approx(full)
+    _, alone = plt.subplots()
+    draw_binned_means(short, ax=alone, legend="none")
+    assert alone.get_xlim() == pytest.approx(padded_x_limits(short.x_positions, short.x_widths))
+    assert alone.get_xlim()[1] < full[1]
+
+    narrow = draw_binned_means(data, style=replace(DEFAULT_BINNED_MEANS_STYLE, bar_width_ratio=0.5))
+    assert narrow.axes[0, 0].get_xlim() == pytest.approx(
+        padded_x_limits(data.x_positions, data.x_widths, bar_width_ratio=0.5))
+    for bad in ((12, -1), (0, float("inf")), (0,), "same", True):
+        with pytest.raises(ValueError, match="x_scale"):
+            draw_binned_means(data, x_scale=bad)
 
 
 def test_fixed_primary_range_applies_to_every_panel():
