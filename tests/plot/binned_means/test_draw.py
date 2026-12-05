@@ -357,6 +357,16 @@ def test_rows_per_figure_splits_a_grid_and_keeps_shared_limits():
     assert fixed[1].bar_axes[0, 1].get_ylim()[1] == pytest.approx(100)
 
 
+def test_rows_per_figure_accepts_numpy_fixed_scales():
+    data = summarize_binned_means(_paged_frame(), x="x", y="y", col="col")
+    pages = draw_binned_means(data, wrap=2, rows_per_figure=1, y_scale=np.array([0.0, 20.0]),
+                              bar_scale=np.float64(100))
+    assert len(pages) == 2
+    for page in pages:
+        assert page.axes[0, 1].get_ylim() == pytest.approx((0, 20))
+        assert page.bar_axes[0, 1].get_ylim()[1] == pytest.approx(100)
+
+
 def test_rows_per_figure_pads_a_short_last_page():
     frame = pd.DataFrame({"x": [0, 1] * 5, "col": [c for c in "abcde" for _ in (0, 1)], "y": 0.2})
     data = summarize_binned_means(frame, x="x", y="y", col="col")
