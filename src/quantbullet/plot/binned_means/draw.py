@@ -273,12 +273,13 @@ def draw_binned_means(
         return draw_figure(panels, y_scale, bar_scale)
 
     page_y_scale, page_bar_scale = y_scale, bar_scale
-    if y_scale == "shared" or bar_scale == "shared":
+    # Compare the modes, not the arguments: a fixed scale may be a NumPy array.
+    if y_scale_mode == "shared" or bar_scale_mode == "shared":
         # One figure decides a shared range. Later pages reuse it instead of refitting.
         probe = draw_figure(panels, y_scale, bar_scale)
-        if y_scale == "shared":
+        if y_scale_mode == "shared":
             page_y_scale = probe.axes.flat[0].get_ylim()
-        if bar_scale == "shared":
+        if bar_scale_mode == "shared":
             tops = [twin.get_ylim()[1] for twin in probe.bar_axes.flat if twin is not None]
             if tops:
                 page_bar_scale = max(tops)
