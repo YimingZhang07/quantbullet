@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import product
-from typing import Literal, Mapping
+from typing import Literal, Mapping, Sequence
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
@@ -113,6 +113,7 @@ def draw_binned_means(
     # Layout
     bar_mode: Literal["total", "stacked", "none"] = "total",
     bar_value: Literal["count", "weight"] = "count",
+    bar_parts: Sequence[tuple[str, str]] | None = None,
     wrap: int | None = None,
     pad_to_wrap: bool = False,
     rows_per_figure: int | None = None,
@@ -148,7 +149,9 @@ def draw_binned_means(
     e.g. so pages share column widths. ``rows_per_figure`` splits that grid
     into one figure per page, each with at most that many rows and the same
     column count. ``None`` returns one ``BinnedMeansPlot``. A positive integer
-    returns a list of them, including when the grid fits on one page. A shared
+    returns a list of them, including when the grid fits on one page. Every page
+    keeps that many rows, so a short last page has the same chart size as a full
+    page, and its empty slots are hidden. A shared
     x scale and shared or fixed y scales are taken from the whole summary, so
     a page does not refit to the panels that landed on it; ``'free'`` still
     fits each panel. Each figure gets the legend, and the outer tick labels
@@ -162,6 +165,9 @@ def draw_binned_means(
     y metrics. ``bar_label`` defaults to 'Count' or the weight's display
     label. ``min_count`` and "No observations" still use row counts. Bar
     ticks and large numeric x ticks use K/M/B suffixes.
+    ``bar_parts`` stacks named summary columns instead of the total bar or
+    the group stack. Each item is ``(column, label)`` or
+    ``(column, label, color)``; a missing color uses the theme palette.
 
     Each axis is set by its own arguments; ``y_*`` is the primary (mean)
     axis, ``bar_*`` the right-hand bar axis and ``x_*`` the x axis:
@@ -200,6 +206,23 @@ def draw_binned_means(
     figure legend, or an Axes legend when ``ax`` is given; ``"none"`` lets a
     caller sharing one figure across several calls draw a single legend.
     """
+    if bar_parts is not None:
+        if isinstance(bar_parts, str) or not isinstance(bar_parts, Sequence) or len(bar_parts) == 0:
+            raise ValueError("bar_parts must list one or more (column, label) pairs")
+        for item in bar_parts:
+            if (not isinstance(item, tuple) or len(item) not in (2, 3)
+                    or any(not isinstance(part, str) or not part for part in item)):
+                raise ValueError("each bar part must be a (column, label) or (column, label, color) tuple")
+        seen: set[str] = set()
+        for item in bar_parts:
+            if item[0] in seen:
+                raise ValueError(f"bar part column {item[0]!r} is repeated")
+            seen.add(item[0])
+        missing = [item[0] for item in bar_parts if item[0] not in data.summary.columns]
+        if missing:
+            raise ValueError(f"bar part columns are not on the summary: {missing}")
+        if bar_mode == "none":
+            raise ValueError("bar_parts cannot be used with bar_mode='none'")
     if bar_mode not in {"total", "stacked", "none"}:
         raise ValueError("bar_mode must be total, stacked, or none")
     if legend not in {None, "figure", "axes", "none"}:
@@ -258,15 +281,15 @@ def draw_binned_means(
     if ax is not None and (len(panels) != 1 or wrap is not None):
         raise ValueError("An existing Axes accepts only a single panel")
 
-    def draw_figure(figure_panels, figure_y_scale, figure_bar_scale) -> BinnedMeansPlot:
+    def draw_figure(figure_panels, figure_y_scale, figure_bar_scale, grid_rows=None) -> BinnedMeansPlot:
         return _draw_binned_means_figure(
             data, figure_panels, ncols, ax=ax, bar_mode=bar_mode, bar_value=bar_value, bar_column=bar_column,
-            bar_label=bar_label,
+            bar_label=bar_label, bar_parts=bar_parts,
             y_scale=figure_y_scale, x_scale=x_scale, bar_scale=figure_bar_scale, y_ticks=y_ticks,
             bar_ticks=bar_ticks,
             y_titles=y_titles, bar_titles=bar_titles, x_titles=x_titles, labels=labels, y_label=y_label,
             title=title, y_format=y_format, legend=legend, theme=theme, style=style, dim=dim,
-            categorical_x=categorical_x, points_only=points_only, panel_size=panel_size,
+            categorical_x=categorical_x, points_only=points_only, panel_size=panel_size, grid_rows=grid_rows,
         )
 
     if rows_per_figure is None:
@@ -285,8 +308,13 @@ def draw_binned_means(
                 page_bar_scale = max(tops)
         plt.close(probe.fig)
     page_size = rows_per_figure * ncols
-    return [draw_figure(panels[start:start + page_size], page_y_scale, page_bar_scale)
-            for start in range(0, len(panels), page_size)]
+    return [
+        draw_figure(
+            panels[start:start + page_size], page_y_scale, page_bar_scale,
+            grid_rows=rows_per_figure,
+        )
+        for start in range(0, len(panels), page_size)
+    ]
 
 
 def _draw_binned_means_figure(
@@ -318,11 +346,16 @@ def _draw_binned_means_figure(
     categorical_x: bool,
     points_only: bool,
     panel_size: tuple[float, float],
+    bar_parts: Sequence[tuple[str, str]] | None = None,
+    grid_rows: int | None = None,
 ) -> BinnedMeansPlot:
     """Draw ``figure_panels`` into one figure of ``ncols`` columns."""
     y_scale_mode = y_scale if isinstance(y_scale, str) else "fixed"
     bar_scale_mode = bar_scale if isinstance(bar_scale, str) else "fixed"
-    nrows = int(np.ceil(len(figure_panels) / ncols))
+    content_rows = int(np.ceil(len(figure_panels) / ncols)) if figure_panels else 1
+    nrows = content_rows if grid_rows is None else grid_rows
+    if nrows < content_rows:
+        raise ValueError(f"grid_rows={nrows} is shorter than the {content_rows} content rows")
     external_ax = ax is not None
     if external_ax:
         fig, axes = ax.figure, np.array([[ax]], dtype=object)
@@ -375,13 +408,33 @@ def _draw_binned_means_figure(
             twin.grid(False)
             twin.set_ylabel(bar_label, fontsize=theme.label_fontsize, color=theme.muted_text_color)
             twin.tick_params(axis="y", labelsize=theme.tick_labelsize, colors=theme.muted_text_color)
-            twin.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=bar_value == "count"))
+            integer_bars = bar_parts is None and bar_value == "count"
+            twin.yaxis.set_major_locator(MaxNLocator(nbins=4, integer=integer_bars))
             twin.yaxis.set_major_formatter(FuncFormatter(compact_number))
             for spine in twin.spines.values():
                 spine.set_visible(False)
             twin.spines["right"].set_visible(True)
             twin.spines["right"].set_color(theme.secondary_spine_color)
-            if bar_mode == "total":
+            if bar_parts is not None:
+                bottom = np.zeros(len(xlevels))
+                for part_index, item in enumerate(bar_parts):
+                    column, _label, color = (*item, None)[:3]
+                    heights = (
+                        panel.groupby("x", observed=True)[column]
+                        .sum()
+                        .reindex(xlevels, fill_value=0)
+                        .to_numpy(dtype=float)
+                    )
+                    if not np.isfinite(heights).all() or (heights < 0).any():
+                        raise ValueError(f"bar part {column!r} must be finite and nonnegative")
+                    twin.bar(
+                        xpos, heights, bottom=bottom, width=widths,
+                        color=color or palette[part_index % len(palette)],
+                        alpha=style.stacked_bar_alpha if color is None else 1.0,
+                        edgecolor=style.bar_edgecolor,
+                    )
+                    bottom += heights
+            elif bar_mode == "total":
                 heights = panel.groupby("x", observed=True)[bar_column].sum().reindex(xlevels, fill_value=0)
                 twin.bar(xpos, heights, width=widths, color=style.bar_color,
                          alpha=style.total_bar_alpha, edgecolor=style.bar_edgecolor)
@@ -491,7 +544,16 @@ def _draw_binned_means_figure(
         handles = [Line2D([], [], color=metric_color(mi), label=labels.get(metric, metric),
                           **metric_appearance(mi, style.legend_line_width))
                    for mi, metric in enumerate(data.metrics)]
-    if bar_mode == "total":
+    if bar_parts is not None:
+        for part_index, item in enumerate(bar_parts):
+            _column, label, color = (*item, None)[:3]
+            handles.append(Patch(
+                facecolor=color or palette[part_index % len(palette)],
+                alpha=style.stacked_bar_alpha if color is None else 1.0,
+                edgecolor=style.bar_edgecolor,
+                label=label,
+            ))
+    elif bar_mode == "total":
         handles.append(Patch(facecolor=style.bar_color, alpha=style.total_bar_alpha,
                              edgecolor=style.bar_edgecolor, label=f"{bar_label} (right axis)"))
     elif bar_mode == "stacked":
@@ -511,6 +573,10 @@ def _draw_binned_means_figure(
                      fontweight=theme.title_fontweight, color=theme.title_color)
     elif title:
         ax.set_title(title)
+    if grid_rows is not None and not external_ax:
+        # Leave the equal subplot grid in place. Constrained layout would shrink
+        # an empty row, and the PDF would then stretch the remaining charts.
+        fig.set_layout_engine("none")
     return BinnedMeansPlot(fig, axes, bar_axes, data)
 
 

@@ -445,3 +445,51 @@ def test_paginated_shared_x_is_the_same_on_every_page():
 def test_metric_styles_values_must_be_series_styles():
     with pytest.raises(TypeError, match=r"metric_styles\['a'\] must be a SeriesStyle"):
         _with_metric_styles(a="#111111")
+
+
+def test_bar_parts_stack_named_columns_to_the_bin_count():
+    frame = pd.DataFrame({
+        "x": [0, 0, 0, 1, 1],
+        "y": [0.1, 0.2, 0.3, 0.4, 0.5],
+        "hit": [1.0, 0.0, 1.0, 0.0, 0.0],
+    })
+    data = summarize_binned_means(frame, x="x", y="y", sums=["hit"])
+    data.summary["rest"] = data.summary["count"] - data.summary["hit"]
+    result = draw_binned_means(
+        data, bar_parts=[("hit", "Hit"), ("rest", "Rest")], legend="axes", bar_mode="total",
+    )
+    try:
+        heights = [patch.get_height() for patch in result.bar_axes.flat[0].patches]
+        assert heights == pytest.approx([2, 0, 1, 2])
+        labels = [text.get_text() for text in result.axes.flat[0].get_legend().get_texts()]
+        assert "Hit" in labels and "Rest" in labels
+    finally:
+        plt.close(result.fig)
+    with pytest.raises(ValueError, match="bar part"):
+        draw_binned_means(data, bar_parts=[("missing", "Missing")])
+
+
+def test_rows_per_figure_keeps_a_short_last_page_the_same_size():
+    frame = pd.DataFrame({
+        "x": [0, 1] * 7,
+        "col": [c for c in "abcdefg" for _ in (0, 1)],
+        "y": 0.2,
+    })
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    pages = draw_binned_means(
+        data, wrap=3, rows_per_figure=2, y_scale="shared", legend="none", bar_mode="none",
+    )
+    try:
+        assert len(pages) == 2
+        assert pages[0].axes.shape == (2, 3)
+        assert pages[1].axes.shape == (2, 3)
+        assert pages[0].fig.get_figheight() == pages[1].fig.get_figheight()
+        for page in pages:
+            page.fig.canvas.draw()
+        assert pages[0].axes[0, 0].get_position().height == pytest.approx(
+            pages[1].axes[0, 0].get_position().height
+        )
+        assert [ax.get_visible() for ax in pages[1].axes.flat] == [True, False, False, False, False, False]
+    finally:
+        for page in pages:
+            plt.close(page.fig)

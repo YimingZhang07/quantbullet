@@ -120,6 +120,40 @@ class BinnedMeans:
             summary.loc[low, f"{metric}__mean"] = np.nan
         return replace(self, summary=summary)
 
+    def accumulate(self) -> BinnedMeans:
+        """Return a copy whose means run along x within each other facet.
+
+        Bins are taken in x order. The value is that metric's ``weighted_sum``
+        from the first bin through this one, divided by the facet's total
+        ``weight_sum`` for the metric. The last bin is the facet's overall
+        weighted mean. Requires a weight. This object is unchanged.
+        """
+        if self.weight is None:
+            raise ValueError("accumulate requires a weighted summary")
+        facets = [role for role in ("group", "row", "col") if role in self.dimensions]
+        summary = self.summary.copy()
+        ordered = summary.sort_values([*facets, "x"])
+        if facets and len(ordered):
+            facet_codes = np.column_stack([
+                ordered[role].cat.codes.to_numpy() for role in facets
+            ])
+            changed = np.any(np.diff(facet_codes, axis=0) != 0, axis=1)
+            change = np.flatnonzero(changed) + 1
+        else:
+            change = np.array([], dtype=int)
+        bounds = list(zip(np.r_[0, change], np.r_[change, len(ordered)]))
+        for metric in self.metrics:
+            added = ordered[f"{metric}__weighted_sum"].fillna(0).to_numpy(dtype=float)
+            weights = ordered[f"{metric}__weight_sum"].fillna(0).to_numpy(dtype=float)
+            running = np.empty(len(ordered), dtype=float)
+            total = np.empty(len(ordered), dtype=float)
+            for start, end in bounds:
+                running[start:end] = np.cumsum(added[start:end])
+                total[start:end] = weights[start:end].sum()
+            means = np.divide(running, total, out=np.full(len(ordered), np.nan), where=total > 0)
+            summary.loc[ordered.index, f"{metric}__mean"] = means
+        return replace(self, summary=summary)
+
     def select(self, role: str, levels: Sequence) -> BinnedMeans:
         """Return a copy limited to ``levels`` of ``role`` (row, col or group), in that order.
 
@@ -161,16 +195,17 @@ def _pandas_values(series: pd.Series, name: str) -> pl.Series:
 
 
 def _slim_frame(df, dimensions: Mapping[str, str], metrics: Sequence[str], weight: str | None,
-                bins: Mapping[str, BinSpec]) -> tuple[pl.DataFrame, dict[str, tuple]]:
+                bins: Mapping[str, BinSpec], sums: Sequence[str] = ()) -> tuple[pl.DataFrame, dict[str, tuple]]:
     """Select required columns into Polars under internal names.
 
-    Dimensions become ``_d_<role>``, metrics ``_metric<i>`` and the weight
-    ``_weight`` (all Float64 for metrics/weight). Ordered categories (pandas
-    categorical, Polars Enum) are stored as codes; their declared levels are
-    returned by role so empty categories survive aggregation.
+    Dimensions become ``_d_<role>``, metrics ``_metric<i>``, sums ``_sum<i>``
+    and the weight ``_weight`` (all Float64 for metrics, sums and weight).
+    Ordered categories (pandas categorical, Polars Enum) are stored as codes;
+    their declared levels are returned by role so empty categories survive
+    aggregation.
     """
     declared: dict[str, tuple] = {}
-    values = [*metrics, *([weight] if weight is not None else [])]
+    values = [*metrics, *sums, *([weight] if weight is not None else [])]
     if isinstance(df, pl.DataFrame):
         for name in values:
             dtype = df.schema[name]
@@ -187,6 +222,7 @@ def _slim_frame(df, dimensions: Mapping[str, str], metrics: Sequence[str], weigh
                 raise TypeError(f"{name!r} must be numeric")
             expressions.append(column.alias(f"_d_{role}"))
         expressions += [pl.col(m).cast(pl.Float64).alias(f"_metric{i}") for i, m in enumerate(metrics)]
+        expressions += [pl.col(name).cast(pl.Float64).alias(f"_sum{i}") for i, name in enumerate(sums)]
         if weight is not None:
             expressions.append(pl.col(weight).cast(pl.Float64).alias("_weight"))
         return df.select(expressions), declared
@@ -203,6 +239,8 @@ def _slim_frame(df, dimensions: Mapping[str, str], metrics: Sequence[str], weigh
             columns[f"_d_{role}"] = _pandas_values(series, f"_d_{role}")
     for i, metric in enumerate(metrics):
         columns[f"_metric{i}"] = _numeric(df[metric], metric)
+    for i, name in enumerate(sums):
+        columns[f"_sum{i}"] = _numeric(df[name], name)
     if weight is not None:
         columns["_weight"] = _numeric(df[weight], weight)
     return pl.DataFrame(columns), declared
@@ -236,7 +274,8 @@ def _encode_small(series: pd.Series) -> tuple[np.ndarray, tuple, dict]:
 
 def _assemble(stats: pd.DataFrame, dimensions: Mapping[str, str], metrics: tuple[str, ...],
               levels: dict[str, tuple], bin_info: dict[str, dict],
-              input_count: int, excluded_count: int, weight: str | None = None) -> BinnedMeans:
+              input_count: int, excluded_count: int, weight: str | None = None,
+              sum_columns: Sequence[str] = ()) -> BinnedMeans:
     """Complete empty x bins, decode role codes and place x; small tables only.
 
     ``stats`` holds integer role codes into ``levels`` plus ``count`` and
@@ -253,6 +292,8 @@ def _assemble(stats: pd.DataFrame, dimensions: Mapping[str, str], metrics: tuple
     summary["count"] = summary["count"].fillna(0).astype(np.int64)
     if "weight_sum" in summary:
         summary["weight_sum"] = summary["weight_sum"].fillna(0.0)
+    for name in sum_columns:
+        summary[name] = summary[name].fillna(0.0) if name in summary else 0.0
     for metric in metrics:
         for suffix in ("valid_count", "weight_sum", "weighted_sum"):
             column = f"{metric}__{suffix}"
@@ -295,6 +336,7 @@ def summarize_binned_means(
     row: str | None = None,
     col: str | None = None,
     bins: Mapping[str, BinSpec] | None = None,
+    sums: Sequence[str] | None = None,
 ) -> BinnedMeans:
     """Aggregate pandas or eager Polars data without mutating the input.
 
@@ -302,6 +344,9 @@ def summarize_binned_means(
     Each extra role splits the rows further, so sparse cells may need coarser
     x bins or ``mask_sparse``. Binning specs are keyed by source column and
     fitted globally before group-by.
+    ``sums`` names extra numeric columns added inside each bin. A null or
+    nonfinite value adds nothing, a negative value raises, and an empty bin
+    keeps a zero sum.
     Negative weights raise; nonfinite weights/y are omitted per metric.
     Missing grouping keys are excluded and counted in ``excluded_count``.
     Ordered categories (pandas categorical, Polars Enum) keep their declared
@@ -322,14 +367,20 @@ def summarize_binned_means(
         raise ValueError("bins keys must name grouping dimension columns")
     if any(not isinstance(spec, BinSpec) for spec in bins.values()):
         raise TypeError("bins values must be BinSpec instances")
-    required = set(dimensions.values()) | set(metrics) | ({weight} if weight is not None else set())
+    sums = tuple(sums or ())
+    if any(not isinstance(name, str) or not name for name in sums) or len(set(sums)) != len(sums):
+        raise ValueError("sums must contain distinct nonempty column names")
+    reserved = set(dimensions.values()) | set(metrics) | ({weight} if weight is not None else set())
+    if set(sums) & reserved:
+        raise ValueError("sums must be distinct from the grouping columns, metrics, and weight")
+    required = reserved | set(sums)
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"missing columns: {sorted(missing)}")
     if isinstance(df, pd.DataFrame) and not df.columns.is_unique:
         raise ValueError("input column names must be unique")
 
-    frame, declared = _slim_frame(df, dimensions, metrics, weight, bins)
+    frame, declared = _slim_frame(df, dimensions, metrics, weight, bins, sums)
     roles = list(dimensions)
     keys, levels, bin_info = [], {}, {}
     for role, name in dimensions.items():
@@ -337,9 +388,13 @@ def summarize_binned_means(
         keys.append(key)
         bin_info[name] = info
     internal = [f"_metric{i}" for i in range(len(metrics))]
-    slim = frame.select(keys + internal + (["_weight"] if weight is not None else []))
-    stats = grouped_weighted_summary(slim, by=roles, metrics=internal,
-                                     weight="_weight" if weight is not None else None)
+    sum_internal = [f"_sum{i}" for i in range(len(sums))]
+    slim = frame.select(keys + internal + sum_internal + (["_weight"] if weight is not None else []))
+    stats = grouped_weighted_summary(
+        slim, by=roles, metrics=internal, sums=sum_internal,
+        weight="_weight" if weight is not None else None,
+    )
+    stats = stats.rename(dict(zip(sum_internal, sums)))
 
     # Everything below runs on the aggregated table (bins x contexts rows).
     has_keys = pl.all_horizontal([pl.col(role).is_not_null() for role in roles])
@@ -357,4 +412,8 @@ def summarize_binned_means(
     for i, metric in enumerate(metrics):
         for suffix in _STAT_SUFFIXES:
             table[f"{metric}__{suffix}"] = stats[f"_metric{i}__{suffix}"].to_numpy()
-    return _assemble(pd.DataFrame(table), dimensions, metrics, levels, bin_info, len(df), excluded, weight)
+    for name in sums:
+        table[name] = stats[name].to_numpy()
+    return _assemble(
+        pd.DataFrame(table), dimensions, metrics, levels, bin_info, len(df), excluded, weight, sums,
+    )
