@@ -1,11 +1,14 @@
 """Drawing: counts, legends, dates, facets, and per-axis scales, tick labels and titles."""
 from dataclasses import replace
 from datetime import date
+from io import BytesIO
+from itertools import combinations
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgb
+from matplotlib.transforms import Bbox
 import numpy as np
 import pandas as pd
 import polars as pl
@@ -492,4 +495,35 @@ def test_rows_per_figure_keeps_a_short_last_page_the_same_size():
         assert [ax.get_visible() for ax in pages[1].axes.flat] == [True, False, False, False, False, False]
     finally:
         for page in pages:
+            plt.close(page.fig)
+
+
+@pytest.mark.parametrize("panel_count", [4, 7])
+def test_paged_panels_keep_the_full_page_layout_without_overlap(panel_count):
+    def draw_pages(count):
+        frame = pd.DataFrame({
+            "x": [0, 1] * count,
+            "col": [c for c in "abcdefg"[:count] for _ in (0, 1)],
+            "y": [0.2, 0.4] * count,
+        })
+        data = summarize_binned_means(frame, x="x", y="y", col="col")
+        return draw_binned_means(data, wrap=3, rows_per_figure=2, title="Paged")
+
+    pages = draw_pages(panel_count)
+    full = draw_pages(6)[0]
+    try:
+        for page in [*pages, full]:
+            page.fig.savefig(BytesIO())
+        expected = [ax.get_position().bounds for ax in full.axes.flat]
+        for page in pages:
+            assert [ax.get_position().bounds for ax in page.axes.flat] == pytest.approx(expected)
+            renderer = page.fig.canvas.get_renderer()
+            boxes = []
+            for ax, twin in zip(page.axes.flat, page.bar_axes.flat):
+                if ax.get_visible():
+                    boxes.append(Bbox.union([ax.get_tightbbox(renderer), twin.get_tightbbox(renderer)]))
+            for first, second in combinations(boxes, 2):
+                assert not first.overlaps(second)
+    finally:
+        for page in [*pages, full]:
             plt.close(page.fig)

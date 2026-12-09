@@ -121,15 +121,20 @@ class BinnedMeans:
         return replace(self, summary=summary)
 
     def accumulate(self) -> BinnedMeans:
-        """Return a copy whose means run along x within each other facet.
+        """Return a copy whose means are running means along x within each other facet.
 
-        Bins are taken in x order. The value is that metric's ``weighted_sum``
-        from the first bin through this one, divided by the facet's total
-        ``weight_sum`` for the metric. The last bin is the facet's overall
-        weighted mean. Requires a weight. This object is unchanged.
+        Bins are taken in x order. Each bin's mean becomes that metric's
+        ``weighted_sum`` divided by its ``weight_sum``, both added from the
+        facet's first bin through this one, so the last bin is the facet's
+        overall mean. Unweighted summaries use unit weights. Bins before the
+        first valid observation stay missing; a later empty bin repeats the
+        running value. Means are rebuilt from the sums, so an earlier
+        ``mask_sparse`` or ``transform_means`` is not carried over: apply
+        those afterwards. This object is unchanged.
         """
-        if self.weight is None:
-            raise ValueError("accumulate requires a weighted summary")
+        needed = [f"{metric}__{suffix}" for metric in self.metrics for suffix in ("weighted_sum", "weight_sum")]
+        if missing := [column for column in needed if column not in self.summary]:
+            raise ValueError(f"accumulate needs the summed statistics; missing {missing}")
         facets = [role for role in ("group", "row", "col") if role in self.dimensions]
         summary = self.summary.copy()
         ordered = summary.sort_values([*facets, "x"])
@@ -149,7 +154,7 @@ class BinnedMeans:
             total = np.empty(len(ordered), dtype=float)
             for start, end in bounds:
                 running[start:end] = np.cumsum(added[start:end])
-                total[start:end] = weights[start:end].sum()
+                total[start:end] = np.cumsum(weights[start:end])
             means = np.divide(running, total, out=np.full(len(ordered), np.nan), where=total > 0)
             summary.loc[ordered.index, f"{metric}__mean"] = means
         return replace(self, summary=summary)

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from itertools import product
+from itertools import chain, cycle, islice, product
 from typing import Literal, Mapping, Sequence
 
 import matplotlib.pyplot as plt
@@ -113,7 +113,7 @@ def draw_binned_means(
     # Layout
     bar_mode: Literal["total", "stacked", "none"] = "total",
     bar_value: Literal["count", "weight"] = "count",
-    bar_parts: Sequence[tuple[str, str]] | None = None,
+    bar_parts: Sequence[tuple[str, str] | tuple[str, str, str]] | None = None,
     wrap: int | None = None,
     pad_to_wrap: bool = False,
     rows_per_figure: int | None = None,
@@ -308,13 +308,35 @@ def draw_binned_means(
                 page_bar_scale = max(tops)
         plt.close(probe.fig)
     page_size = rows_per_figure * ncols
-    return [
-        draw_figure(
-            panels[start:start + page_size], page_y_scale, page_bar_scale,
-            grid_rows=rows_per_figure,
-        )
-        for start in range(0, len(panels), page_size)
-    ]
+    pages = []
+    for start in range(0, len(panels), page_size):
+        page_panels = panels[start:start + page_size]
+        page = draw_figure(page_panels, page_y_scale, page_bar_scale, grid_rows=rows_per_figure)
+        if len(page_panels) < page_size:
+            # Constrained layout gives an empty row or column no space. Lay out a
+            # full page instead, filled with other panels, and copy its positions.
+            filler = islice(chain(page_panels, cycle(panels)), page_size)
+            template = draw_figure(list(filler), page_y_scale, page_bar_scale, grid_rows=rows_per_figure)
+            _copy_layout(template, page)
+            plt.close(template.fig)
+        pages.append(page)
+    return pages
+
+
+def _copy_layout(template: BinnedMeansPlot, page: BinnedMeansPlot) -> None:
+    """Fix ``page``'s subplots where constrained layout puts ``template``'s.
+
+    Both figures share a grid and size. ``page`` is laid out once for its
+    title and legend, its subplots are then moved, and its layout engine is
+    turned off so saving does not move them back.
+    """
+    for fig in (template.fig, page.fig):
+        fig.get_layout_engine().execute(fig)
+    for grid in ("axes", "bar_axes"):
+        for source, target in zip(getattr(template, grid).flat, getattr(page, grid).flat):
+            if source is not None and target is not None:
+                target.set_position(source.get_position())
+    page.fig.set_layout_engine("none")
 
 
 def _draw_binned_means_figure(
@@ -346,7 +368,7 @@ def _draw_binned_means_figure(
     categorical_x: bool,
     points_only: bool,
     panel_size: tuple[float, float],
-    bar_parts: Sequence[tuple[str, str]] | None = None,
+    bar_parts: Sequence[tuple[str, str] | tuple[str, str, str]] | None = None,
     grid_rows: int | None = None,
 ) -> BinnedMeansPlot:
     """Draw ``figure_panels`` into one figure of ``ncols`` columns."""
@@ -573,10 +595,6 @@ def _draw_binned_means_figure(
                      fontweight=theme.title_fontweight, color=theme.title_color)
     elif title:
         ax.set_title(title)
-    if grid_rows is not None and not external_ax:
-        # Leave the equal subplot grid in place. Constrained layout would shrink
-        # an empty row, and the PDF would then stretch the remaining charts.
-        fig.set_layout_engine("none")
     return BinnedMeansPlot(fig, axes, bar_axes, data)
 
 

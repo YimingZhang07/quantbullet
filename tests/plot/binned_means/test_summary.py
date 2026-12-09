@@ -166,7 +166,21 @@ def test_accumulate_runs_along_x_within_each_facet_and_keeps_the_original():
     pd.testing.assert_frame_equal(data.summary, original)
     summary = accumulated.summary
     order = np.lexsort((summary["x"].cat.codes.to_numpy(), summary["col"].cat.codes.to_numpy()))
-    assert summary["y__mean"].to_numpy()[order] == pytest.approx([10 / 40, 10 / 40, 0, 10 / 20])
-    assert summary["z__mean"].to_numpy()[order] == pytest.approx([0, 30 / 40, 10 / 20, 10 / 20])
-    with pytest.raises(ValueError, match="weighted summary"):
-        summarize_binned_means(df, x="x", y="y").accumulate()
+    assert summary["y__mean"].to_numpy()[order] == pytest.approx([1, 10 / 40, 0, 10 / 20])
+    assert summary["z__mean"].to_numpy()[order] == pytest.approx([0, 30 / 40, 1, 10 / 20])
+
+
+def test_accumulate_without_weight_skips_leading_empty_bins_and_holds_later_ones():
+    frame = pd.DataFrame({
+        "x": pd.Categorical(["b", "b", "d"], categories=["a", "b", "c", "d"], ordered=True),
+        "y": [1.0, 0.0, 1.0],
+    })
+    summary = summarize_binned_means(frame, x="x", y="y").accumulate().summary
+    assert summary["y__mean"].to_numpy() == pytest.approx([np.nan, 0.5, 0.5, 2 / 3], nan_ok=True)
+
+
+def test_accumulate_needs_summed_statistics():
+    table = pd.DataFrame({"x": [1, 2], "count": [3, 4], "ratio": [0.5, 0.6]})
+    data = BinnedMeans.from_summary(table, x="x", mean_columns={"ratio": "ratio"})
+    with pytest.raises(ValueError, match="summed statistics"):
+        data.accumulate()
