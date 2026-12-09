@@ -136,3 +136,51 @@ def test_summary_adapter_accepts_weight_sums():
         BinnedMeans.from_summary(table, x="x", mean_columns={"y": "y"}, weight="balance")
     with pytest.raises(ValueError, match="weights must be finite"):
         BinnedMeans.from_summary(table.assign(upb=[-1., 50.]), x="x", mean_columns={"y": "y"}, weight="upb")
+
+
+def test_sums_add_inside_each_bin_and_fill_empty_bins():
+    frame = pd.DataFrame({
+        "x": pd.Categorical(["a", "a", "a"], categories=["a", "b"], ordered=True),
+        "y": [0.2, 0.4, 0.6],
+        "flag": [1.0, 0.0, np.nan],
+    })
+    data = summarize_binned_means(frame, x="x", y="y", sums=["flag"])
+    assert data.summary["count"].tolist() == [3, 0]
+    assert data.summary["flag"].to_numpy() == pytest.approx([1.0, 0.0])
+    negative = frame.assign(flag=[-1.0, 0.0, 1.0])
+    with pytest.raises(ValueError, match="nonnegative"):
+        summarize_binned_means(negative, x="x", y="y", sums=["flag"])
+
+
+def test_accumulate_runs_along_x_within_each_facet_and_keeps_the_original():
+    df = pd.DataFrame({
+        "facet": ["a", "a", "b", "b"],
+        "x": [1, 2, 1, 2],
+        "y": [1, 0, 0, 1],
+        "z": [0, 1, 1, 0],
+        "w": [10, 30, 10, 10],
+    })
+    data = summarize_binned_means(df, x="x", y=["y", "z"], weight="w", col="facet")
+    original = data.summary.copy()
+    accumulated = data.accumulate()
+    pd.testing.assert_frame_equal(data.summary, original)
+    summary = accumulated.summary
+    order = np.lexsort((summary["x"].cat.codes.to_numpy(), summary["col"].cat.codes.to_numpy()))
+    assert summary["y__mean"].to_numpy()[order] == pytest.approx([1, 10 / 40, 0, 10 / 20])
+    assert summary["z__mean"].to_numpy()[order] == pytest.approx([0, 30 / 40, 1, 10 / 20])
+
+
+def test_accumulate_without_weight_skips_leading_empty_bins_and_holds_later_ones():
+    frame = pd.DataFrame({
+        "x": pd.Categorical(["b", "b", "d"], categories=["a", "b", "c", "d"], ordered=True),
+        "y": [1.0, 0.0, 1.0],
+    })
+    summary = summarize_binned_means(frame, x="x", y="y").accumulate().summary
+    assert summary["y__mean"].to_numpy() == pytest.approx([np.nan, 0.5, 0.5, 2 / 3], nan_ok=True)
+
+
+def test_accumulate_needs_summed_statistics():
+    table = pd.DataFrame({"x": [1, 2], "count": [3, 4], "ratio": [0.5, 0.6]})
+    data = BinnedMeans.from_summary(table, x="x", mean_columns={"ratio": "ratio"})
+    with pytest.raises(ValueError, match="summed statistics"):
+        data.accumulate()
