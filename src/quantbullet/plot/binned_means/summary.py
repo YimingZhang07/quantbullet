@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from itertools import product
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Literal, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -120,18 +120,27 @@ class BinnedMeans:
             summary.loc[low, f"{metric}__mean"] = np.nan
         return replace(self, summary=summary)
 
-    def accumulate(self) -> BinnedMeans:
-        """Return a copy whose means are running means along x within each other facet.
+    def accumulate(self, denominator: Literal["running", "total"] = "running") -> BinnedMeans:
+        """Return a copy whose means accumulate along x within each other facet.
 
-        Bins are taken in x order. Each bin's mean becomes that metric's
-        ``weighted_sum`` divided by its ``weight_sum``, both added from the
-        facet's first bin through this one, so the last bin is the facet's
-        overall mean. Unweighted summaries use unit weights. Bins before the
-        first valid observation stay missing; a later empty bin repeats the
-        running value. Means are rebuilt from the sums, so an earlier
-        ``mask_sparse`` or ``transform_means`` is not carried over: apply
-        those afterwards. This object is unchanged.
+        Bins are taken in x order, and each bin's mean is rebuilt from that
+        metric's ``weighted_sum`` added from the facet's first bin through
+        this one, divided by:
+
+        - ``'running'`` (the default): the ``weight_sum`` added over the same
+          bins, a running mean;
+        - ``'total'``: the facet's whole ``weight_sum``, so each bin shows how
+          much the bins so far contribute to the facet's overall mean.
+
+        Either way the last bin is the facet's overall mean. Unweighted
+        summaries use unit weights. Bins before the first valid observation
+        stay missing; a later empty bin repeats the previous value. Means are
+        rebuilt from the sums, so an earlier ``mask_sparse`` or
+        ``transform_means`` is not carried over: apply those afterwards. This
+        object is unchanged.
         """
+        if denominator not in ("running", "total"):
+            raise ValueError("denominator must be 'running' or 'total'")
         needed = [f"{metric}__{suffix}" for metric in self.metrics for suffix in ("weighted_sum", "weight_sum")]
         if missing := [column for column in needed if column not in self.summary]:
             raise ValueError(f"accumulate needs the summed statistics; missing {missing}")
@@ -151,11 +160,13 @@ class BinnedMeans:
             added = ordered[f"{metric}__weighted_sum"].fillna(0).to_numpy(dtype=float)
             weights = ordered[f"{metric}__weight_sum"].fillna(0).to_numpy(dtype=float)
             running = np.empty(len(ordered), dtype=float)
-            total = np.empty(len(ordered), dtype=float)
+            seen = np.empty(len(ordered), dtype=float)  # weight from the facet's first bin through this one
+            divisor = np.empty(len(ordered), dtype=float)
             for start, end in bounds:
                 running[start:end] = np.cumsum(added[start:end])
-                total[start:end] = np.cumsum(weights[start:end])
-            means = np.divide(running, total, out=np.full(len(ordered), np.nan), where=total > 0)
+                seen[start:end] = np.cumsum(weights[start:end])
+                divisor[start:end] = seen[start:end] if denominator == "running" else weights[start:end].sum()
+            means = np.divide(running, divisor, out=np.full(len(ordered), np.nan), where=seen > 0)
             summary.loc[ordered.index, f"{metric}__mean"] = means
         return replace(self, summary=summary)
 

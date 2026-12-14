@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import chain, cycle, islice, product
-from typing import Literal, Mapping, Sequence
+import math
+from numbers import Real
+from typing import Callable, Literal, Mapping, Sequence
 
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
@@ -107,6 +109,40 @@ def _level_label(value, first=False):
     return str(value)
 
 
+def _default_bin_number(value) -> str:
+    return f"{value:g}"
+
+
+def _closed_left(level: pd.Interval, first: bool) -> bool:
+    # The first bin includes its lowest edge, as ``_level_label`` shows it.
+    return first or level.closed in ("both", "left")
+
+
+def _interval_label(level: pd.Interval, first: bool, number: Callable) -> str:
+    opening = "[" if _closed_left(level, first) else "("
+    closing = "]" if level.closed in ("both", "right") else ")"
+    return f"{opening}{number(float(level.left))}, {number(float(level.right))}{closing}"
+
+
+def _integer_range_label(level: pd.Interval, first: bool, number: Callable) -> str:
+    """The integers a bin holds, as ``low–high``, or ``low`` when there is one."""
+    left, right = float(level.left), float(level.right)
+    low = math.ceil(left) if _closed_left(level, first) else math.floor(left) + 1
+    high = math.floor(right) if level.closed in ("both", "right") else math.ceil(right) - 1
+    if low > high:  # No integer falls in this bin; its edges still describe it.
+        return _interval_label(level, first, number)
+    return f"{number(low)}" if low == high else f"{number(low)}–{number(high)}"
+
+
+def _x_bin_layout(levels: Sequence, display: str,
+                  edge_formatter: Callable | None) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Equal positions ``0..n-1``, unit widths and one label per interval x bin."""
+    number = edge_formatter or _default_bin_number
+    label = _interval_label if display == "interval" else _integer_range_label
+    labels = [label(level, index == 0, number) for index, level in enumerate(levels)]
+    return np.arange(len(levels), dtype=float), np.ones(len(levels)), labels
+
+
 def draw_binned_means(
     data: BinnedMeans,
     *,
@@ -121,7 +157,10 @@ def draw_binned_means(
     ax: plt.Axes | None = None,
     # Axes
     y_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
+    y_bottom: float | None = None,
     x_scale: Literal["shared", "free"] = "shared",
+    x_bin_display: Literal["numeric", "interval", "integer_range"] = "numeric",
+    x_bin_edge_formatter: Callable[[float], str] | None = None,
     bar_scale: Literal["shared", "free"] | float = "free",
     y_ticks: Literal["all", "outer"] = "all",
     bar_ticks: Literal["all", "outer"] = "all",
@@ -175,6 +214,10 @@ def draw_binned_means(
     - ``y_scale``: ``'shared'`` one range for every panel, ``'free'`` each
       panel fits its own, or ``(low, high)`` fixed, e.g. to keep figures drawn
       from subsets of one aggregation on one scale.
+    - ``y_bottom``: pins the low end of the mean axis, e.g. ``0``, and keeps
+      the fitted top: one top for a shared scale, on every page; each panel's
+      own for a free one. A panel whose data all lie below it gets a top one
+      unit higher. Not with a fixed ``y_scale``, which sets its own low end.
     - ``x_scale``: ``'shared'`` (the default) one range from the whole summary,
       reused on every page. ``'free'`` fits each panel to the x values it has
       (bins with a positive count) and does not link the panels. A short
@@ -182,6 +225,16 @@ def draw_binned_means(
       still break lines. On one panel the two choices meet. Tick labels stay
       on every panel, and ``x_titles='outer'`` still keeps the x title on the
       bottom row.
+    - ``x_bin_display``: ``'numeric'`` (the default) draws interval bins at
+      their midpoints with their true widths. ``'interval'`` gives every bin
+      the same width and labels it by its edges, e.g. ``[0, 10]``,
+      ``(10, 12]``. ``'integer_range'`` does the same with the integers a
+      bin holds, e.g. ``0–10``, ``11–12``, or ``13`` for one integer; a bin
+      holding none keeps its edge label. Both need interval x bins
+      (``BinSpec`` edges, quantile or step), and curves stay connected.
+    - ``x_bin_edge_formatter``: formats each number in those labels, e.g.
+      ``lambda v: f"${v / 1e3:.0f}k"`` for ``($150k, $750k]``. It receives
+      float edges, or int ends with ``'integer_range'``. Default ``f"{v:g}"``.
     - ``bar_scale``: ``'free'``, ``'shared'``, or a fixed top value.
     - ``y_ticks`` / ``bar_ticks``: ``'all'`` shows tick labels on every
       panel; ``'outer'`` keeps them on the first (y) or last (bar) panel of
@@ -247,8 +300,24 @@ def draw_binned_means(
     if y_scale_mode not in {"shared", "free"} and not (
             y_scale_mode == "fixed" and np.shape(y_scale) == (2,) and np.isfinite(y_scale).all() and y_scale[0] < y_scale[1]):
         raise ValueError("y_scale must be 'shared', 'free', or (low, high) with finite low < high")
+    if y_bottom is not None:
+        if isinstance(y_bottom, (bool, np.bool_)) or not isinstance(y_bottom, Real) or not np.isfinite(y_bottom):
+            raise ValueError("y_bottom must be a finite number")
+        if y_scale_mode == "fixed":
+            raise ValueError("y_bottom cannot be combined with a fixed y_scale; set the low end there")
+        y_bottom = float(y_bottom)
     if x_scale not in {"shared", "free"}:
         raise ValueError("x_scale must be 'shared' or 'free'")
+    if x_bin_display not in {"numeric", "interval", "integer_range"}:
+        raise ValueError("x_bin_display must be 'numeric', 'interval' or 'integer_range'")
+    if x_bin_edge_formatter is not None:
+        if not callable(x_bin_edge_formatter):
+            raise TypeError("x_bin_edge_formatter must be callable")
+        if x_bin_display == "numeric":
+            raise ValueError("x_bin_edge_formatter needs x_bin_display 'interval' or 'integer_range'")
+    if x_bin_display != "numeric" and not all(isinstance(level, pd.Interval) for level in data.levels["x"]):
+        raise ValueError(f"x_bin_display={x_bin_display!r} needs interval x bins "
+                         "(BinSpec edges, quantile or step)")
     if bar_scale_mode not in {"shared", "free"} and not (
             bar_scale_mode == "fixed" and not isinstance(bar_scale, bool) and np.ndim(bar_scale) == 0
             and np.isfinite(bar_scale) and bar_scale > 0):
@@ -280,16 +349,21 @@ def draw_binned_means(
     ncols = (wrap if pad_to_wrap else min(wrap, len(cols))) if wrap else len(cols)
     if ax is not None and (len(panels) != 1 or wrap is not None):
         raise ValueError("An existing Axes accepts only a single panel")
+    if x_bin_display == "numeric":
+        x_positions, x_widths, x_tick_labels = data.x_positions, data.x_widths, None
+    else:
+        x_positions, x_widths, x_tick_labels = _x_bin_layout(data.levels["x"], x_bin_display, x_bin_edge_formatter)
 
     def draw_figure(figure_panels, figure_y_scale, figure_bar_scale, grid_rows=None) -> BinnedMeansPlot:
         return _draw_binned_means_figure(
             data, figure_panels, ncols, ax=ax, bar_mode=bar_mode, bar_value=bar_value, bar_column=bar_column,
             bar_label=bar_label, bar_parts=bar_parts,
-            y_scale=figure_y_scale, x_scale=x_scale, bar_scale=figure_bar_scale, y_ticks=y_ticks,
-            bar_ticks=bar_ticks,
+            y_scale=figure_y_scale, y_bottom=y_bottom, x_scale=x_scale, bar_scale=figure_bar_scale,
+            y_ticks=y_ticks, bar_ticks=bar_ticks,
             y_titles=y_titles, bar_titles=bar_titles, x_titles=x_titles, labels=labels, y_label=y_label,
             title=title, y_format=y_format, legend=legend, theme=theme, style=style, dim=dim,
             categorical_x=categorical_x, points_only=points_only, panel_size=panel_size, grid_rows=grid_rows,
+            x_positions=x_positions, x_widths=x_widths * style.bar_width_ratio, x_tick_labels=x_tick_labels,
         )
 
     if rows_per_figure is None:
@@ -368,10 +442,19 @@ def _draw_binned_means_figure(
     categorical_x: bool,
     points_only: bool,
     panel_size: tuple[float, float],
+    x_positions: np.ndarray,
+    x_widths: np.ndarray,
+    x_tick_labels: list[str] | None = None,
+    y_bottom: float | None = None,
     bar_parts: Sequence[tuple[str, str] | tuple[str, str, str]] | None = None,
     grid_rows: int | None = None,
 ) -> BinnedMeansPlot:
-    """Draw ``figure_panels`` into one figure of ``ncols`` columns."""
+    """Draw ``figure_panels`` into one figure of ``ncols`` columns.
+
+    ``x_positions`` and ``x_widths`` (already scaled for the bars) place the
+    x bins; ``x_tick_labels``, when given, labels every bin. ``y_bottom``
+    pins the low end of a shared or free mean axis; a fixed one ignores it.
+    """
     y_scale_mode = y_scale if isinstance(y_scale, str) else "fixed"
     bar_scale_mode = bar_scale if isinstance(bar_scale, str) else "fixed"
     content_rows = int(np.ceil(len(figure_panels) / ncols)) if figure_panels else 1
@@ -390,7 +473,9 @@ def _draw_binned_means_figure(
     styles = style.metric_linestyles
     groups = data.levels.get("group", (None,))
     xlevels = list(data.levels["x"])
-    xpos, widths = data.x_positions, data.x_widths * style.bar_width_ratio
+    xpos, widths = x_positions, x_widths
+    if x_tick_labels is None and categorical_x:
+        x_tick_labels = [str(v) for v in xlevels]
 
     def series_style(index: int) -> SeriesStyle:
         return style.metric_styles.get(data.metrics[index], _DEFAULT_SERIES_STYLE)
@@ -498,9 +583,8 @@ def _draw_binned_means_figure(
                             color=theme.label_color)
         if y_format is not None:
             panel_ax.yaxis.set_major_formatter(lambda value, _: format(value, y_format))
-        if xlevels and categorical_x:
-            panel_ax.set_xticks(xpos, [str(v) for v in xlevels],
-                                rotation=style.categorical_tick_rotation, ha="right")
+        if xlevels and x_tick_labels is not None:
+            panel_ax.set_xticks(xpos, x_tick_labels, rotation=style.categorical_tick_rotation, ha="right")
         if data.bin_info[dim["x"]].get("datetime", False):
             locator = AutoDateLocator()
             panel_ax.xaxis.set_major_locator(locator)
@@ -524,7 +608,7 @@ def _draw_binned_means_figure(
                     fit_pos, fit_widths = xpos[mask], widths[mask]
             panel_ax.set_xlim(np.min(fit_pos - fit_widths / 2) - fit_widths.min() * 0.12,
                               np.max(fit_pos + fit_widths / 2) + fit_widths.min() * 0.12)
-            if not categorical_x and not data.bin_info[dim["x"]].get("datetime", False) \
+            if x_tick_labels is None and not data.bin_info[dim["x"]].get("datetime", False) \
                     and max(abs(v) for v in panel_ax.get_xlim()) >= 1e4:
                 panel_ax.xaxis.set_major_formatter(FuncFormatter(compact_number))
 
@@ -542,6 +626,11 @@ def _draw_binned_means_figure(
     if y_scale_mode == "fixed":
         for primary in list(axes.flat)[:len(figure_panels)]:
             primary.set_ylim(*y_scale)
+    elif y_bottom is not None:
+        # After every panel is drawn, so a shared top fits all of them.
+        for primary in list(axes.flat)[:len(figure_panels)]:
+            top = primary.get_ylim()[1]
+            primary.set_ylim(y_bottom, top if top > y_bottom else y_bottom + 1)
     label_outer_panels(axes, bar_axes, y_titles=y_titles == "outer", bar_titles=bar_titles == "outer",
                        x_titles=x_titles == "outer", y_ticks=y_ticks == "outer",
                        bar_ticks=bar_ticks == "outer")

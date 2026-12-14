@@ -100,6 +100,7 @@ labels and one for its title; `x_titles` places the x title. `y_label` and
 | Argument | Values (default first) | Controls |
 | --- | --- | --- |
 | `y_scale` | `"shared"`, `"free"`, `(low, high)` | Left-axis range: one for all panels, one per panel, or fixed |
+| `y_bottom` | `None`, a number | Pins the left axis's low end (e.g. `0`) and keeps the fitted top; not with a fixed `y_scale` |
 | `bar_scale` | `"free"`, `"shared"`, top value | Bar-axis range, same meaning |
 | `y_ticks` | `"all"`, `"outer"` | Left tick labels on every panel, or only the first panel of each row |
 | `bar_ticks` | `"all"`, `"outer"` | Bar tick labels on every panel, or only the last panel of each row |
@@ -125,6 +126,9 @@ setting, and titles never depend on the scale:
 
 Fixed values (`y_scale=(0, 0.3)`, `bar_scale=50_000`) keep separate figures,
 such as pages drawn from one aggregation, on the same scale.
+`y_bottom=0` fixes only the low end. With a shared scale, one top fits all
+panels and holds on every page of `rows_per_figure`; with `"free"` each panel
+keeps its own top.
 `MortgageDiagnostics` takes the same arguments. Its `facet_panels` reads
 `"shared"` as one scale across every page. It defaults every axis title to
 `"outer"`, and tick labels to `"outer"` wherever the scale is not free.
@@ -165,7 +169,25 @@ are excluded; `result.data.excluded_count` reports their combined row count.
 The actual edges and levels are available through `result.bin_info`.
 
 Binned x uses numeric interval midpoints, raw numeric x uses its values, and
-categorical x uses equal spacing. Pandas categoricals and Polars Enums preserve
+categorical x uses equal spacing. For unequal interval bins (`edges`,
+`quantile`, `step`), `x_bin_display` can give every bin the same width instead:
+
+| `x_bin_display` | Bins drawn | Tick labels |
+| --- | --- | --- |
+| `"numeric"` (default) | At their midpoints, with their true widths | Numeric ticks |
+| `"interval"` | Equally spaced, equal widths | `[0, 10]`, `(10, 12]`, ... |
+| `"integer_range"` | Equally spaced, equal widths | The integers each bin holds: `0–10`, `11–12`, `13` |
+
+A bin that holds no integer keeps its interval label. `x_bin_edge_formatter`
+formats each number in these labels; it receives float edges, or int ends
+with `"integer_range"`:
+
+```python
+plot_binned_means(
+    df, x="orig_balance", y="smm", bins={"orig_balance": BinSpec.edges([0, 150_000, 750_000, 2_000_000])},
+    x_bin_display="interval", x_bin_edge_formatter=lambda v: f"${v / 1e3:.0f}k",
+)  # ticks: [$0k, $150k]  ($150k, $750k]  ($750k, $2000k]
+``` Pandas categoricals and Polars Enums preserve
 their declared order (including empty categories); other raw levels sort by value.
 Date dimensions use real date positions and a date formatter.
 Categorical values remain unconnected even when their declared order is known;
@@ -199,8 +221,14 @@ Transformations and support thresholds apply to the aggregated table only:
 - `data.mask_sparse(n)` hides means where `count < n` and keeps the bars,
   so curves break at sparse bins.
 - `plot_binned_means(..., y_transform=fn, min_count=n)` applies both in that order.
+- `data.accumulate()` turns each mean into a running mean along x within each
+  facet: the weighted sums added so far divided by the weights added so far.
+  `data.accumulate(denominator="total")` divides by the facet's whole weight
+  instead, so each bin shows how much the bins so far contribute to the overall
+  mean. Both end at the facet's overall mean. Means are rebuilt from the sums, so
+  apply `transform_means` and `mask_sparse` afterwards.
 
-Both methods return a new object; `result.summary` holds the values that were drawn.
+These methods return a new object; `result.summary` holds the values that were drawn.
 
 The left axis shows means; the right axis shows bars. `bar_value` sets what a
 bar measures and `bar_mode` how bars are drawn; any value combines with any mode:

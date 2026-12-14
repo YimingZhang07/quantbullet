@@ -498,6 +498,94 @@ def test_rows_per_figure_keeps_a_short_last_page_the_same_size():
             plt.close(page.fig)
 
 
+def _unequal_bins(edges):
+    frame = pd.DataFrame({"x": [0, 5, 10, 11, 12, 13, 15, 20], "y": [.1, .2, .3, .4, .5, .6, .7, .8]})
+    return summarize_binned_means(frame, x="x", y="y", bins={"x": BinSpec.edges(edges)})
+
+
+def test_interval_display_spaces_unequal_bins_equally():
+    data = _unequal_bins([0, 10, 12, 20])
+    numeric = draw_binned_means(data)
+    np.testing.assert_allclose(numeric.axes[0, 0].lines[0].get_xdata(), [5, 11, 16])
+    shown = draw_binned_means(data, x_bin_display="interval")
+    ax = shown.axes[0, 0]
+    np.testing.assert_allclose(ax.lines[0].get_xdata(), [0, 1, 2])
+    np.testing.assert_allclose(ax.lines[0].get_ydata(), numeric.axes[0, 0].lines[0].get_ydata())
+    assert ax.lines[0].get_linestyle() == "-"  # ordered bins stay a connected curve
+    assert len({bar.get_width() for bar in shown.bar_axes[0, 0].patches}) == 1
+    assert visible_tick_labels(shown.fig, ax.xaxis) == ["[0, 10]", "(10, 12]", "(12, 20]"]
+
+
+def test_integer_range_display_labels_the_integers_in_each_bin():
+    shown = draw_binned_means(_unequal_bins([0, 10, 10.5, 12, 13, 20]), x_bin_display="integer_range")
+    # (10, 10.5] holds no integer, so it keeps its edges.
+    assert visible_tick_labels(shown.fig, shown.axes[0, 0].xaxis) == ["0–10", "(10, 10.5]", "11–12", "13", "14–20"]
+
+
+def test_edge_formatter_formats_each_number_in_bin_labels():
+    frame = pd.DataFrame({"balance": [100_000, 200_000, 700_000], "y": [.1, .2, .3]})
+    shown = plot_binned_means(frame, x="balance", y="y", bins={"balance": BinSpec.edges([0, 150_000, 750_000])},
+                              x_bin_display="interval", x_bin_edge_formatter=lambda v: f"${v / 1e3:.0f}k")
+    assert visible_tick_labels(shown.fig, shown.axes[0, 0].xaxis) == ["[$0k, $150k]", "($150k, $750k]"]
+    # Integer ranges pass ints, so integer format specs work.
+    months = draw_binned_means(_unequal_bins([0, 10, 12]), x_bin_display="integer_range",
+                               x_bin_edge_formatter=lambda v: f"{v:d}m")
+    assert visible_tick_labels(months.fig, months.axes[0, 0].xaxis) == ["0m–10m", "11m–12m"]
+
+
+def test_bin_display_works_across_pages_with_free_x():
+    frame = pd.DataFrame({"x": [1, 11, 15, 1, 11, 19], "col": list("aabbcc"), "y": .2})
+    data = summarize_binned_means(frame, x="x", y="y", col="col", bins={"x": BinSpec.edges([0, 10, 12, 20])})
+    pages = draw_binned_means(data, wrap=2, rows_per_figure=1, x_scale="free", x_bin_display="interval")
+    assert len(pages) == 2
+    first, second = pages[0].axes[0]
+    assert first.get_xlim()[1] < second.get_xlim()[1]  # "a" has no observations in its last bin
+    assert visible_tick_labels(pages[1].fig, pages[1].axes[0, 0].xaxis)[-1] == "(12, 20]"
+
+
+def test_bin_display_needs_interval_bins_and_valid_options():
+    frame = pd.DataFrame({"x": [0, 5, 10], "y": [.1, .2, .3]})
+    for data in (summarize_binned_means(frame, x="x", y="y"),
+                 summarize_binned_means(frame, x="x", y="y", bins={"x": BinSpec.round(5)})):
+        with pytest.raises(ValueError, match="needs interval x bins"):
+            draw_binned_means(data, x_bin_display="interval")
+    binned = _unequal_bins([0, 10, 20])
+    with pytest.raises(ValueError, match="x_bin_display must be"):
+        draw_binned_means(binned, x_bin_display="edges")
+    with pytest.raises(ValueError, match="x_bin_edge_formatter needs"):
+        draw_binned_means(binned, x_bin_edge_formatter=str)
+    with pytest.raises(TypeError, match="callable"):
+        draw_binned_means(binned, x_bin_display="interval", x_bin_edge_formatter="{:g}")
+
+
+def test_y_bottom_pins_the_low_end_and_keeps_the_fitted_top():
+    data = summarize_binned_means(_paged_frame(), x="x", y="y", col="col")
+    top = draw_binned_means(data, wrap=2).axes[0, 0].get_ylim()[1]
+    pinned = draw_binned_means(data, wrap=2, y_bottom=0)
+    assert all(ax.get_ylim() == pytest.approx((0, top)) for ax in pinned.axes.flat)
+    free = draw_binned_means(data, wrap=2, y_scale="free")
+    free_pinned = draw_binned_means(data, wrap=2, y_scale="free", y_bottom=0)
+    for fitted, ax in zip(free.axes.flat, free_pinned.axes.flat):
+        assert ax.get_ylim() == pytest.approx((0, fitted.get_ylim()[1]))
+    # Every mean is below 20, so the top moves one unit above the bottom.
+    assert draw_binned_means(data, wrap=2, y_bottom=20).axes[0, 0].get_ylim() == pytest.approx((20, 21))
+    with pytest.raises(ValueError, match="fixed y_scale"):
+        draw_binned_means(data, wrap=2, y_scale=(0, 1), y_bottom=0)
+    for bad in (True, float("nan"), np.inf, "0"):
+        with pytest.raises(ValueError, match="y_bottom must be"):
+            draw_binned_means(data, wrap=2, y_bottom=bad)
+
+
+def test_y_bottom_holds_on_every_page():
+    frame = _paged_frame()
+    data = summarize_binned_means(frame, x="x", y="y", col="col")
+    expected = draw_binned_means(data, wrap=2, y_bottom=0).axes[0, 0].get_ylim()
+    pages = plot_binned_means(frame, x="x", y="y", col="col", wrap=2, rows_per_figure=1, y_bottom=0)
+    assert all(ax.get_ylim() == pytest.approx(expected) for page in pages for ax in page.axes.flat)
+    free = draw_binned_means(data, wrap=2, rows_per_figure=1, y_scale="free", y_bottom=0)
+    assert all(ax.get_ylim()[0] == 0 for page in free for ax in page.axes.flat)
+
+
 @pytest.mark.parametrize("panel_count", [4, 7])
 def test_paged_panels_keep_the_full_page_layout_without_overlap(panel_count):
     def draw_pages(count):

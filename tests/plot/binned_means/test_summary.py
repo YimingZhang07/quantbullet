@@ -179,6 +179,40 @@ def test_accumulate_without_weight_skips_leading_empty_bins_and_holds_later_ones
     assert summary["y__mean"].to_numpy() == pytest.approx([np.nan, 0.5, 0.5, 2 / 3], nan_ok=True)
 
 
+def test_accumulate_total_divides_by_the_whole_facet_weight():
+    df = pd.DataFrame({
+        "facet": ["a", "a", "b", "b"],
+        "x": [1, 2, 1, 2],
+        "y": [1, 0, 0, 1],
+        "z": [0, 1, 1, 0],
+        "w": [10, 30, 10, 10],
+    })
+    data = summarize_binned_means(df, x="x", y=["y", "z"], weight="w", col="facet")
+    original = data.summary.copy()
+    contributed = data.accumulate(denominator="total").summary
+    pd.testing.assert_frame_equal(data.summary, original)
+    order = np.lexsort((contributed["x"].cat.codes.to_numpy(), contributed["col"].cat.codes.to_numpy()))
+    assert contributed["y__mean"].to_numpy()[order] == pytest.approx([10 / 40, 10 / 40, 0, 10 / 20])
+    assert contributed["z__mean"].to_numpy()[order] == pytest.approx([0, 30 / 40, 10 / 20, 10 / 20])
+    # Both denominators end each facet at its overall mean.
+    running = data.accumulate(denominator="running").summary
+    last = order[[1, 3]]
+    for metric in ("y__mean", "z__mean"):
+        assert contributed[metric].to_numpy()[last] == pytest.approx(running[metric].to_numpy()[last])
+
+
+def test_accumulate_total_keeps_leading_empty_bins_missing_and_checks_the_denominator():
+    frame = pd.DataFrame({
+        "x": pd.Categorical(["b", "b", "d"], categories=["a", "b", "c", "d"], ordered=True),
+        "y": [1.0, 0.0, 1.0],
+    })
+    data = summarize_binned_means(frame, x="x", y="y")
+    summary = data.accumulate(denominator="total").summary
+    assert summary["y__mean"].to_numpy() == pytest.approx([np.nan, 1 / 3, 1 / 3, 2 / 3], nan_ok=True)
+    with pytest.raises(ValueError, match="denominator must be"):
+        data.accumulate(denominator="cumulative")
+
+
 def test_accumulate_needs_summed_statistics():
     table = pd.DataFrame({"x": [1, 2], "count": [3, 4], "ratio": [0.5, 0.6]})
     data = BinnedMeans.from_summary(table, x="x", mean_columns={"ratio": "ratio"})

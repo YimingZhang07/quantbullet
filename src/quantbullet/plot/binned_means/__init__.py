@@ -47,7 +47,10 @@ def plot_binned_means(
     panel_size: tuple[float, float] = (5.2, 3.5),
     # Axes
     y_scale: Literal["shared", "free"] | tuple[float, float] = "shared",
+    y_bottom: float | None = None,
     x_scale: Literal["shared", "free"] = "shared",
+    x_bin_display: Literal["numeric", "interval", "integer_range"] = "numeric",
+    x_bin_edge_formatter: Callable[[float], str] | None = None,
     bar_scale: Literal["shared", "free"] | float = "free",
     y_ticks: Literal["all", "outer"] = "all",
     bar_ticks: Literal["all", "outer"] = "all",
@@ -72,6 +75,10 @@ def plot_binned_means(
     ``weight`` instead of rows. ``y_scale`` / ``x_scale`` / ``bar_scale`` set each axis's range,
     ``y_ticks`` / ``bar_ticks`` the y tick labels and
     ``y_titles`` / ``bar_titles`` / ``x_titles`` the axis titles.
+    ``y_bottom`` pins the low end of the mean axis and keeps the fitted top.
+    ``x_bin_display='interval'`` or ``'integer_range'`` draws unequal x bins
+    with equal widths and labels them by their edges or integers;
+    ``x_bin_edge_formatter`` formats the numbers in those labels.
     ``rows_per_figure`` splits the grid into pages and returns a list of
     figures; ``None`` returns the single figure.
     ``style.metric_styles`` sets a metric's color and line by name.
@@ -92,7 +99,8 @@ def plot_binned_means(
         data = data.mask_sparse(min_count)
     return draw_binned_means(data, bar_mode=bar_mode, bar_value=bar_value, wrap=wrap,
                              rows_per_figure=rows_per_figure, panel_size=panel_size,
-                             y_scale=y_scale, x_scale=x_scale, bar_scale=bar_scale, y_ticks=y_ticks,
+                             y_scale=y_scale, y_bottom=y_bottom, x_scale=x_scale, x_bin_display=x_bin_display,
+                             x_bin_edge_formatter=x_bin_edge_formatter, bar_scale=bar_scale, y_ticks=y_ticks,
                              bar_ticks=bar_ticks, y_titles=y_titles, bar_titles=bar_titles,
                              x_titles=x_titles, labels=labels, y_label=y_label, bar_label=bar_label, title=title,
                              y_format=y_format, theme=theme, style=style)
